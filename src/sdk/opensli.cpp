@@ -34,7 +34,17 @@ int opensli_scheduler_observe(OpensliScheduler* scheduler, double transfer_ms, d
 int opensli_scheduler_admit(OpensliScheduler* scheduler, int id, double deadline_ms, int epoch, double now_ms, int supported) {
     if (!scheduler) return -1;
     const opensli::Frame frame{id, deadline_ms, epoch};
-    return scheduler->scheduler.admit(frame, now_ms, supported != 0) ? 0 : 1;
+    try {
+        return scheduler->scheduler.admit(frame, now_ms, supported != 0) ? 0 : 1;
+    } catch (const std::exception&) { return -1; }
+}
+
+int opensli_scheduler_complete(OpensliScheduler* scheduler, int id, double deadline_ms, int epoch, double now_ms) {
+    if (!scheduler || !std::isfinite(now_ms)) return -1;
+    auto& policy = scheduler->scheduler;
+    const int before = policy.pending();
+    if (policy.complete({id, deadline_ms, epoch}, now_ms)) return 0;
+    return policy.pending() < before ? 1 : 2;
 }
 
 int opensli_scheduler_reset(OpensliScheduler* scheduler) {

@@ -56,7 +56,8 @@ inline PresentDecision decide_present(const SurfaceCaps& now, const SurfaceCaps*
     PresentDecision decision;
     decision.color = now.hdr10 ? ColorSpace::Hdr10 : ColorSpace::Srgb8;
     decision.mode = now.mailbox ? PresentMode::Mailbox : PresentMode::Fifo;
-    if (previous && (previous->width != now.width || previous->height != now.height)) decision.reset_epoch = true;
+    if (previous && (previous->width != now.width || previous->height != now.height ||
+                     previous->hdr10 != now.hdr10 || previous->mailbox != now.mailbox)) decision.reset_epoch = true;
     return decision;
 }
 

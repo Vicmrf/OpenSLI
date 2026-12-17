@@ -49,7 +49,7 @@ int main(int argc, char** argv) {
             if (!report.error.empty()) return 1;
         }
         if (present) {
-            std::vector<uint32_t> pixels(320u * 180u, 0xFF2244AAu);
+            const auto pixels = opensli::render_primary_frame(320, 180);
             const opensli::PresentStats stats = opensli::present_rgba(pixels.data(), 320, 180, 5);
             std::cout << "present median_ms " << stats.median_ms << " mode " << stats.mode
                       << " frames " << stats.frames << "\n"

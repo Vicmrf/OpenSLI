@@ -143,6 +143,7 @@ PresentStats present_rgba(const uint32_t* pixels, uint32_t width, uint32_t heigh
         CHECK(vkGetPhysicalDeviceSurfaceFormatsKHR(chosen, surface, &format_count, nullptr));
         std::vector<VkSurfaceFormatKHR> formats(format_count);
         CHECK(vkGetPhysicalDeviceSurfaceFormatsKHR(chosen, surface, &format_count, formats.data()));
+        if (!format_count) throw std::runtime_error("no swapchain formats");
         VkSurfaceFormatKHR selected = formats[0];
         bool found = false;
         for (const auto& format : formats) {

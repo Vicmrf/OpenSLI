@@ -8,6 +8,7 @@ The 0.1 row splitter is available with `--strips --transport staged`. The develo
 - Add shared host import checks, transfer probes, ordered playback, Vulkan filters, a Windows display experiment and an explicit observation layer.
 - Make the project discoverable from a relative Cursor workspace. Use the installed Visual Studio generator in CI.
 
+- Build the C SDK as a static library and expose frame retirement. Renew idle-time budgets and require measured pass savings.
 - Port the Python deadline policy to C++17, with per-path percentiles, epoch reset, and fence-safe slot reuse.
 - Select transport only after integrity checks. Peer copy is refused on a single physical device.
 - Present an owned Orbit frame, probe D3D12 with a real copy, and add an authenticated loopback worker.

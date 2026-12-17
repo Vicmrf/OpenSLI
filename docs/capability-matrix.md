@@ -22,7 +22,7 @@ Original Windows evidence was recorded on 17 December 2026 from the local Window
 | D3D12 | Measured | Hardware device `NVIDIA GeForce RTX 5090`, 256-byte copy matched. |
 | Heterogeneous classification | Partial | Vendor, discrete/integrated/cpu, and hardware-versus-software are reported. Only NVIDIA discrete was present. |
 | Network worker | Measured once | `opensli-worker --once` on 127.0.0.1 returned 23040 guest-row bytes. Token required. `--lan` is opt-in. |
-| Engine passes | Tested | Read/write hazards are rejected. Admission also goes through the presentation scheduler. |
+| Engine passes | Tested | Reject hazards, missing engine declarations, oversized results and transfers that erase the p95 advantage. The engine supplies timing and resource evidence. |
 | Service queue | Tested | Presentation runs before inference. Over-budget inference stays queued. Cancel stops new work. |
 | llama.cpp | Not run | Missing executable or model returns `llama.cpp is not configured`. No weights are stored here. |
 | ComfyUI | Probe only | Non-loopback URLs are rejected. A loopback HTTP 200 is accepted. No workflow was submitted. |

@@ -31,6 +31,15 @@ public:
         if (!std::isfinite(budget.frame_ms) || budget.frame_ms < 0) throw std::invalid_argument("invalid budget");
     }
 
+    // Call once when a fresh slice of measured idle time becomes available.
+    void begin_frame(Budget remaining) {
+        if (!std::isfinite(remaining.frame_ms) || remaining.frame_ms < 0)
+            throw std::invalid_argument("invalid remaining budget");
+        budget_ = remaining;
+        used_ms_ = 0;
+        used_bytes_ = 0;
+    }
+
     void cancel() { cancelled_ = true; }
     bool cancelled() const { return cancelled_; }
 
@@ -52,7 +61,7 @@ public:
         }
         if (infer_.empty()) return AdmitCode::Yield;
         const Task& task = infer_.front();
-        if (used_ms_ + task.estimate_ms > budget_.frame_ms || used_bytes_ + task.bytes > budget_.bytes) {
+        if (used_ms_ + task.estimate_ms > budget_.frame_ms || task.bytes > budget_.bytes - used_bytes_) {
             return AdmitCode::OverBudget;
         }
         out = task;

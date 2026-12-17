@@ -123,6 +123,8 @@ void test_pool_and_metadata() {
     caps.mailbox = true;
     decision = decide_present(caps, nullptr);
     expect(decision.color == ColorSpace::Hdr10 && decision.mode == PresentMode::Mailbox, "hdr mailbox");
+    SurfaceCaps sdr{false, false, 1280, 720};
+    expect(decide_present(caps, &sdr).reset_epoch, "mode change resets history");
     SurfaceCaps resized = caps;
     resized.width = 1920;
     decision = decide_present(resized, &caps);
@@ -176,6 +178,10 @@ void test_service_and_passes() {
     expect(queue.next(task) == AdmitCode::Yield, "empty yields");
     expect(queue.push(Task{JobClass::Inference, 10, 1, 3}) == AdmitCode::Ok, "over budget task");
     expect(queue.next(task) == AdmitCode::OverBudget, "budget holds the chunk");
+    queue.begin_frame({11, 1});
+    expect(queue.next(task) == AdmitCode::Ok && task.id == 3, "next frame resumes chunk");
+    queue.push(Task{JobClass::Inference, 1, UINT64_MAX, 4});
+    expect(queue.next(task) == AdmitCode::OverBudget, "byte counter cannot wrap");
     queue.cancel();
     expect(queue.push(Task{JobClass::Presentation, 1, 1, 4}) == AdmitCode::Cancelled, "cancel");
 
@@ -187,6 +193,16 @@ void test_service_and_passes() {
     read_pass.uses.push_back({1, false});
     expect(!passes.admit(read_pass, scheduler, 0), "cold scheduler rejects the pass");
     warm(scheduler);
+    expect(!passes.admit(read_pass, scheduler, 0), "missing evidence");
+    read_pass.supported = read_pass.local_fallback = read_pass.history_safe = true;
+    read_pass.asynchronous = read_pass.inputs_ready = true;
+    read_pass.output_bytes = read_pass.output_budget = 4096;
+    read_pass.local_p95_ms = 5;
+    expect(!passes.admit(read_pass, scheduler, 0), "local wins ties");
+    read_pass.local_p95_ms = 10;
+    read_pass.output_budget = 4095;
+    expect(!passes.admit(read_pass, scheduler, 0), "oversize output");
+    read_pass.output_budget = 4096;
     expect(passes.admit(read_pass, scheduler, 0), "read pass admitted");
     Pass write_pass = read_pass;
     write_pass.id = 1;
@@ -229,6 +245,12 @@ void test_sdk() {
     expect(opensli_scheduler_admit(scheduler, 0, 100, 0, 0, 1) == 1, "sdk cold reject");
     for (int i = 0; i < 20; ++i) expect(opensli_scheduler_observe(scheduler, 1, 2, 1) == 0, "sdk observe");
     expect(opensli_scheduler_admit(scheduler, 0, 20, 0, 0, 1) == 0, "sdk admit");
+    expect(opensli_scheduler_complete(scheduler, 1, 20, 0, 10) == 2, "mismatched completion");
+    expect(opensli_scheduler_complete(scheduler, 0, 20, 0, 21) == 1, "late frame retired");
+    for (int i = 1; i <= 10; ++i) {
+        expect(opensli_scheduler_admit(scheduler, i, 100, 0, i, 1) == 0, "reuse slot");
+        expect(opensli_scheduler_complete(scheduler, i, 100, 0, i + 1) == 0, "retire frame");
+    }
     const uint32_t src[1] = {pack_rgba8(10, 20, 30)};
     uint32_t dst[1] = {};
     expect(opensli_upscale_rgba8(src, 1, 1, dst, 1, 1) == 0 && dst[0] == src[0], "sdk upscale");

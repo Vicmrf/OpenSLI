@@ -1,6 +1,7 @@
 #pragma once
 #include "../runtime/presentation_policy.hpp"
 #include <vector>
+#include <cstdint>
 
 namespace opensli {
 
@@ -13,7 +14,15 @@ struct Pass {
     int id = 0;
     int epoch = 0;
     double deadline_ms = 0;
-    bool supported = true;
+    // Engine declarations. Missing evidence always keeps the pass local.
+    bool supported = false;
+    bool local_fallback = false;
+    bool history_safe = false;
+    bool asynchronous = false;
+    bool inputs_ready = false;
+    uint64_t output_bytes = 0;
+    uint64_t output_budget = 0;
+    double local_p95_ms = 0;
     std::vector<ResourceUse> uses;
 };
 
@@ -22,7 +31,14 @@ struct Pass {
 class PassList {
 public:
     bool admit(const Pass& pass, Scheduler& scheduler, double now_ms) {
-        if (hazard(pass)) return false;
+        // The scheduler's sample includes transfers, execution, composition and
+        // the configured safety margin. Use one scheduler per measured path.
+        if (!pass.supported || !pass.local_fallback || !pass.history_safe ||
+            !pass.asynchronous || !pass.inputs_ready || pass.uses.empty() ||
+            !pass.output_bytes || pass.output_bytes > pass.output_budget ||
+            !std::isfinite(pass.local_p95_ms) || scheduler.estimate() >= pass.local_p95_ms ||
+            hazard(pass)) return false;
+        for (const auto& use : pass.uses) if (use.resource < 0) return false;
         Frame frame{pass.id, pass.deadline_ms, pass.epoch};
         if (!scheduler.admit(frame, now_ms, pass.supported)) return false;
         inflight_.push_back(Inflight{pass, frame});
