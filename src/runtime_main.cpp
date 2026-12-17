@@ -1,0 +1,76 @@
+#include "dx12/probe.hpp"
+#include "manage/http.hpp"
+#include "opensli.h"
+#include "vk/paths.hpp"
+#include "vk/present.hpp"
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+void usage() {
+    std::cout << "opensli-runtime " << OPENSLI_VERSION_STRING << "\n"
+              << "  --version\n"
+              << "  --devices\n"
+              << "  --transport\n"
+              << "  --present\n"
+              << "  --manage\n"
+              << "The Orbit benchmark remains OpenSLI.exe.\n";
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+    try {
+        bool manage = false;
+        bool transport = false;
+        bool present = false;
+        for (int i = 1; i < argc; ++i) {
+            const std::string arg = argv[i];
+            if (arg == "--version") {
+                std::cout << OPENSLI_VERSION_STRING << "\n";
+                return 0;
+            } else if (arg == "--manage") manage = true;
+            else if (arg == "--devices" || arg == "--transport") transport = true;
+            else if (arg == "--present") present = true;
+            else if (arg == "--help") {
+                usage();
+                return 0;
+            } else {
+                throw std::runtime_error("Unknown option: " + arg);
+            }
+        }
+        if (transport) {
+            const opensli::TransportReport report = opensli::measure_transports();
+            std::cout << opensli::format_transport_report(report);
+            const opensli::Dx12Probe dx12 = opensli::probe_d3d12();
+            std::cout << "d3d12 " << dx12.name << " hardware " << (dx12.hardware ? "yes" : "no")
+                      << " copy " << (dx12.copy_ok ? "pass" : "fail") << "\n";
+            if (!report.error.empty()) return 1;
+        }
+        if (present) {
+            std::vector<uint32_t> pixels(320u * 180u, 0xFF2244AAu);
+            const opensli::PresentStats stats = opensli::present_rgba(pixels.data(), 320, 180, 5);
+            std::cout << "present median_ms " << stats.median_ms << " mode " << stats.mode
+                      << " frames " << stats.frames << "\n"
+                      << stats.detail << "\n";
+        }
+        if (!manage) return (transport || present) ? 0 : 2;
+        const std::string json =
+            std::string("{\"status\":\"ok\",\"version\":\"") + OPENSLI_VERSION_STRING +
+            "\",\"cable\":\"unknown (cable not detected)\",\"input_to_photon\":\"not instrumented\"}";
+        const std::string html =
+            "<!doctype html><meta charset=utf-8><title>OpenSLI</title>"
+            "<body style=\"font:16px system-ui;background:#0c1019;color:#edf1fe;max-width:720px;margin:40px auto\">"
+            "<h1>OpenSLI management</h1><p>Loopback only. Version " +
+            std::string(OPENSLI_VERSION_STRING) +
+            ".</p><p>Cable detection is not available. Input-to-photon latency is not instrumented.</p>"
+            "<p><a href=\"/health\">Health</a></p></body>";
+        opensli::LoopbackServer server(json, html);
+        std::cout << "management http://127.0.0.1:" << server.port() << "/\n" << std::flush;
+        for (;;) server.serve_one(60000);
+    } catch (const std::exception& ex) {
+        std::cerr << "opensli-runtime: " << ex.what() << "\n";
+        return 1;
+    }
+}

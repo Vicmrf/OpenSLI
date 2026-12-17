@@ -17,9 +17,13 @@ OpenSLI is a C++17 and Vulkan experiment in split-frame rendering. Two GPUs trac
 | Does the image still match? | Compare three animation frames with the primary-only render and count pixel differences. |
 | Is the split consistently faster? | Compare median and 95th-percentile frame times over the same sequence. |
 
-**Current status** · The Linux tests passed with Mesa llvmpipe and SwiftShader, two software Vulkan implementations. This repository distributes source code. Windows execution and performance on two physical GPUs still need independent testing.
+**Current status** · Linux software-device tests passed with Mesa llvmpipe and SwiftShader. On 17 December 2026 a Windows 11 machine enumerated one Vulkan device, an NVIDIA GeForce RTX 5090. `OpenSLI.exe --self-test` completed on that GPU. A second physical GPU was not visible, so there is still no two-GPU speedup measurement. The presentation runtime on `develop/presentation-runtime` is described in [PROGRESS.md](PROGRESS.md) and is not a v1.0 release.
 
 This is a standalone offscreen benchmark. It does not enable NVIDIA SLI, pool video memory or change how existing games render. OpenSLI is an independent project with no NVIDIA affiliation.
+
+## Presentation runtime
+
+`OpenSLI.exe` is still the offscreen benchmark. `opensli-runtime.exe`, built from this branch on Windows, can list devices, repeat the transport measurement, and present one owned frame. It does not capture other programs. See [the capability matrix](docs/capability-matrix.md).
 
 ## Try it
 

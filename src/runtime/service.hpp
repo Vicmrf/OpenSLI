@@ -1,0 +1,74 @@
+#pragma once
+#include <cmath>
+#include <cstdint>
+#include <deque>
+#include <stdexcept>
+
+namespace opensli {
+
+enum class JobClass { Presentation, Inference };
+enum class AdmitCode { Ok, Yield, Cancelled, OverBudget, Full };
+
+struct Budget {
+    double frame_ms = 0;
+    uint64_t bytes = 0;
+};
+
+struct Task {
+    JobClass kind = JobClass::Inference;
+    double estimate_ms = 0;
+    uint64_t bytes = 0;
+    int id = 0;
+};
+
+// Presentation work is always selected before inference.
+// Inference runs only when the remaining frame budget can hold the whole chunk.
+class ServiceQueue {
+public:
+    static constexpr int kCapacity = 8;
+
+    explicit ServiceQueue(Budget budget) : budget_(budget) {
+        if (!std::isfinite(budget.frame_ms) || budget.frame_ms < 0) throw std::invalid_argument("invalid budget");
+    }
+
+    void cancel() { cancelled_ = true; }
+    bool cancelled() const { return cancelled_; }
+
+    AdmitCode push(const Task& task) {
+        if (cancelled_) return AdmitCode::Cancelled;
+        if (!std::isfinite(task.estimate_ms) || task.estimate_ms < 0) throw std::invalid_argument("invalid task");
+        auto& queue = task.kind == JobClass::Presentation ? present_ : infer_;
+        if (static_cast<int>(queue.size()) >= kCapacity) return AdmitCode::Full;
+        queue.push_back(task);
+        return AdmitCode::Ok;
+    }
+
+    AdmitCode next(Task& out) {
+        if (cancelled_) return AdmitCode::Cancelled;
+        if (!present_.empty()) {
+            out = present_.front();
+            present_.pop_front();
+            return AdmitCode::Ok;
+        }
+        if (infer_.empty()) return AdmitCode::Yield;
+        const Task& task = infer_.front();
+        if (used_ms_ + task.estimate_ms > budget_.frame_ms || used_bytes_ + task.bytes > budget_.bytes) {
+            return AdmitCode::OverBudget;
+        }
+        out = task;
+        infer_.pop_front();
+        used_ms_ += task.estimate_ms;
+        used_bytes_ += task.bytes;
+        return AdmitCode::Ok;
+    }
+
+private:
+    Budget budget_;
+    double used_ms_ = 0;
+    uint64_t used_bytes_ = 0;
+    bool cancelled_ = false;
+    std::deque<Task> present_;
+    std::deque<Task> infer_;
+};
+
+}  // namespace opensli

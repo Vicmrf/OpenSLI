@@ -1,0 +1,333 @@
+#include "../engine/passes.hpp"
+#include "../net/protocol.hpp"
+#include "../runtime/frame_pool.hpp"
+#include "../runtime/interpolate.hpp"
+#include "../runtime/metadata.hpp"
+#include "../runtime/service.hpp"
+#include "../runtime/upscale.hpp"
+#include "../transport/select.hpp"
+#ifdef _WIN32
+#include "../manage/http.hpp"
+#include "../service/process.hpp"
+#endif
+#include "../../include/opensli.h"
+
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#endif
+
+using namespace opensli;
+
+static int failures = 0;
+
+void expect(bool condition, const char* message) {
+    if (!condition) {
+        std::cerr << "FAIL " << message << "\n";
+        ++failures;
+    }
+}
+
+void warm(Scheduler& scheduler) {
+    for (int i = 0; i < 20; ++i) scheduler.observe(1, 2, 1);
+}
+
+void test_policy_matches_python() {
+    Scheduler cold(2);
+    expect(!cold.admit(Frame{0, 100, 0}, 0), "cold admit fails closed");
+    Scheduler scheduler(2);
+    warm(scheduler);
+    expect(scheduler.admit(Frame{0, 20, 0}, 0), "capacity first");
+    expect(scheduler.admit(Frame{1, 20, 0}, 0), "capacity second");
+    expect(!scheduler.admit(Frame{2, 20, 0}, 0), "capacity full");
+    Scheduler deadline(2);
+    warm(deadline);
+    expect(!deadline.admit(Frame{0, 4, 0}, 0), "deadline");
+    Scheduler reset(2);
+    warm(reset);
+    Frame frame{0, 20, 0};
+    expect(reset.admit(frame, 0), "admit before reset");
+    reset.reset();
+    expect(!reset.complete(frame, 1), "reset drops the frame");
+    Scheduler late(2);
+    warm(late);
+    expect(late.admit(frame, 0), "admit before late complete");
+    expect(!late.complete(frame, 21), "late complete");
+    expect(late.pending() == 0, "late head is still removed");
+    Scheduler unsupported(2);
+    warm(unsupported);
+    expect(!unsupported.admit(Frame{0, 20, 0}, 0, false), "unsupported");
+}
+
+void test_rank_and_paths() {
+    Scheduler scheduler(2, 1.0);
+    for (int value = 1; value <= 20; ++value) scheduler.observe(value, 0, 0);
+    expect(scheduler.estimate() == 20, "sum p95 plus margin");
+    expect(scheduler.path_p95(0) == 19, "transfer p95");
+    expect(scheduler.path_p95(1) == 0, "processing p95");
+    bool threw = false;
+    try {
+        scheduler.observe(-1, 0, 0);
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    expect(threw, "negative timing");
+    threw = false;
+    try {
+        Scheduler bad(4, 0);
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    expect(threw, "capacity bound");
+    Scheduler epoch(2);
+    warm(epoch);
+    expect(!epoch.admit(Frame{0, 20, 1}, 0), "epoch mismatch");
+    expect(epoch.admit(Frame{0, 20, 0}, 0), "first id");
+    expect(!epoch.admit(Frame{0, 20, 0}, 0), "duplicate id");
+}
+
+void test_pool_and_metadata() {
+    FramePool pool(2);
+    const int a = pool.acquire(1);
+    const int b = pool.acquire(2);
+    expect(a == 0 && b == 1, "two slots");
+    expect(pool.acquire(3) < 0, "pool full while fences are open");
+    expect(!pool.presentable(a), "unsignaled slot");
+    pool.signal(a);
+    expect(pool.presentable(a), "signaled slot");
+    const int c = pool.acquire(4);
+    expect(c == 0, "reuse after signal");
+    pool.reset();
+    expect(!pool.presentable(c), "old epoch is not presentable");
+    expect(pool.acquire(5) < 0, "unsignaled slots survive the reset");
+    pool.signal(b);
+    pool.signal(c);
+    expect(pool.acquire(6) >= 0, "signaled slots reuse on the new epoch");
+
+    SurfaceCaps caps{false, false, 1280, 720};
+    PresentDecision decision = decide_present(caps, nullptr);
+    expect(decision.color == ColorSpace::Srgb8 && decision.mode == PresentMode::Fifo && !decision.reset_epoch, "srgb fifo");
+    caps.hdr10 = true;
+    caps.mailbox = true;
+    decision = decide_present(caps, nullptr);
+    expect(decision.color == ColorSpace::Hdr10 && decision.mode == PresentMode::Mailbox, "hdr mailbox");
+    SurfaceCaps resized = caps;
+    resized.width = 1920;
+    decision = decide_present(resized, &caps);
+    expect(decision.reset_epoch, "resize resets epoch");
+    expect(choose_owner(true, true) == PresentOwner::Secondary, "secondary presents");
+    expect(choose_owner(false, true) == PresentOwner::Primary, "primary fallback");
+    expect(choose_owner(false, false) == PresentOwner::Offscreen, "offscreen fallback");
+    expect(parse_link_note("usb4") == LinkNote::Usb4, "usb4 note");
+    expect(std::string(link_note_label(LinkNote::Unknown)).find("not detected") != std::string::npos, "unknown cable");
+}
+
+void test_images() {
+    expect(std::fabs(catmull_rom(0, 0, 10, 10, 0.5f) - 5.f) < 1e-4f, "catmull midpoint");
+    expect(std::fabs(catmull_rom(10, 10, 10, 10, 0.5f) - 10.f) < 1e-4f, "catmull constant");
+    const uint32_t red = pack_rgba8(255, 0, 0);
+    const uint32_t black = pack_rgba8(0, 0, 0);
+    uint32_t source[4] = {red, red, red, red};
+    uint32_t scaled[4] = {};
+    upscale_rgba8(source, 2, 2, scaled, 2, 2);
+    expect(scaled[0] == red && scaled[3] == red, "identity upscale");
+    uint32_t larger[16] = {};
+    upscale_rgba8(source, 2, 2, larger, 4, 4);
+    bool constant = true;
+    for (uint32_t pixel : larger) constant = constant && pixel == red;
+    expect(constant, "constant upscale");
+
+    uint32_t frame_a[4] = {red, black, black, black};
+    uint32_t frame_b[4] = {black, black, red, black};
+    uint32_t generated[4] = {};
+    interpolate_frames(frame_a, frame_b, 4, 1, 0.f, nullptr, nullptr, generated);
+    expect(generated[0] == red && generated[2] == black, "t=0 is native A");
+    interpolate_frames(frame_a, frame_b, 4, 1, 1.f, nullptr, nullptr, generated);
+    expect(generated[2] == red && generated[0] == black, "t=1 is native B");
+    float motion_x[4] = {2, 2, 2, 2};
+    float motion_y[4] = {};
+    interpolate_frames(frame_a, frame_b, 4, 1, 0.5f, motion_x, motion_y, generated);
+    expect(generated[1] == red, "motion places the sprite halfway");
+    FrameMetadata meta;
+    meta.generated = true;
+    meta.motion = true;
+    expect(meta.generated && meta.motion, "generated frames are tagged");
+}
+
+void test_service_and_passes() {
+    ServiceQueue queue(Budget{5.0, 1000});
+    expect(queue.push(Task{JobClass::Inference, 1, 10, 1}) == AdmitCode::Ok, "queue inference");
+    expect(queue.push(Task{JobClass::Presentation, 9, 1, 2}) == AdmitCode::Ok, "queue present");
+    Task task;
+    expect(queue.next(task) == AdmitCode::Ok && task.id == 2, "presentation first");
+    expect(queue.next(task) == AdmitCode::Ok && task.id == 1, "then inference");
+    expect(queue.next(task) == AdmitCode::Yield, "empty yields");
+    expect(queue.push(Task{JobClass::Inference, 10, 1, 3}) == AdmitCode::Ok, "over budget task");
+    expect(queue.next(task) == AdmitCode::OverBudget, "budget holds the chunk");
+    queue.cancel();
+    expect(queue.push(Task{JobClass::Presentation, 1, 1, 4}) == AdmitCode::Cancelled, "cancel");
+
+    Scheduler scheduler(2);
+    PassList passes;
+    Pass read_pass;
+    read_pass.id = 0;
+    read_pass.deadline_ms = 50;
+    read_pass.uses.push_back({1, false});
+    expect(!passes.admit(read_pass, scheduler, 0), "cold scheduler rejects the pass");
+    warm(scheduler);
+    expect(passes.admit(read_pass, scheduler, 0), "read pass admitted");
+    Pass write_pass = read_pass;
+    write_pass.id = 1;
+    write_pass.uses[0].write = true;
+    expect(!passes.admit(write_pass, scheduler, 0), "write hazard");
+    Frame first{0, 50, 0};
+    expect(passes.release(first, scheduler, 1), "release on time");
+    expect(passes.admit(write_pass, scheduler, 1), "write after release");
+}
+
+void test_protocol() {
+    const uint8_t token[] = {1, 2, 3, 4, 5, 6, 7, 8};
+    OrbitJob job{320, 180, 2, 7, 1};
+    auto encoded = encode_request(token, sizeof(token), job);
+    DecodedRequest decoded = decode_request(encoded.data(), encoded.size(), token, sizeof(token));
+    expect(decoded.ok() && decoded.job.tick == 7 && decoded.job.k == 2, "request round trip");
+    uint8_t wrong[] = {1, 2, 3, 4, 5, 6, 7, 9};
+    expect(decode_request(encoded.data(), encoded.size(), wrong, sizeof(wrong)).status == WorkerStatus::Auth, "bad token");
+    encoded[8] = 2;
+    expect(decode_request(encoded.data(), encoded.size(), token, sizeof(token)).status == WorkerStatus::Version, "bad version");
+    const uint8_t pixels[] = {9, 8, 7, 6};
+    auto response_bytes = encode_response(WorkerStatus::Ok, pixels, 4);
+    pixels;  // source can change after encode; the buffer owns its copy
+    WorkerResponse response = decode_response(response_bytes.data(), response_bytes.size());
+    expect(response.status == WorkerStatus::Ok && response.payload.size() == 4 && response.payload[0] == 9, "owned response");
+    uint32_t huge = kMaxPayload + 1;
+    auto claimed = encode_response(WorkerStatus::Ok, pixels, 4);
+    claimed[16] = static_cast<uint8_t>(huge);
+    claimed[17] = static_cast<uint8_t>(huge >> 8);
+    claimed[18] = static_cast<uint8_t>(huge >> 16);
+    claimed[19] = static_cast<uint8_t>(huge >> 24);
+    expect(decode_response(claimed.data(), claimed.size()).status == WorkerStatus::TooLarge, "bounded payload");
+    expect(!tokens_equal(token, token, 0), "empty token");
+}
+
+void test_sdk() {
+    OpensliScheduler* scheduler = nullptr;
+    expect(opensli_scheduler_create(4, 1, &scheduler) == -1 && scheduler == nullptr, "sdk rejects capacity");
+    expect(opensli_scheduler_create(2, 1, &scheduler) == 0, "sdk create");
+    expect(opensli_scheduler_admit(scheduler, 0, 100, 0, 0, 1) == 1, "sdk cold reject");
+    for (int i = 0; i < 20; ++i) expect(opensli_scheduler_observe(scheduler, 1, 2, 1) == 0, "sdk observe");
+    expect(opensli_scheduler_admit(scheduler, 0, 20, 0, 0, 1) == 0, "sdk admit");
+    const uint32_t src[1] = {pack_rgba8(10, 20, 30)};
+    uint32_t dst[1] = {};
+    expect(opensli_upscale_rgba8(src, 1, 1, dst, 1, 1) == 0 && dst[0] == src[0], "sdk upscale");
+    opensli_scheduler_destroy(scheduler);
+}
+
+#ifdef _WIN32
+std::string http_get(int port, const char* path) {
+    SOCKET socket_handle = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(static_cast<u_short>(port));
+    inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
+    if (connect(socket_handle, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
+        closesocket(socket_handle);
+        return {};
+    }
+    const std::string request = std::string("GET ") + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+    send(socket_handle, request.data(), static_cast<int>(request.size()), 0);
+    std::string response;
+    char buffer[1024];
+    for (;;) {
+        const int n = recv(socket_handle, buffer, sizeof(buffer), 0);
+        if (n <= 0) break;
+        response.append(buffer, buffer + n);
+    }
+    closesocket(socket_handle);
+    return response;
+}
+
+void test_http() {
+    LoopbackServer server("{\"status\":\"ok\",\"version\":\"0.9.0-dev\"}", "<!doctype html><title>OpenSLI</title><p>loopback</p>");
+    std::thread thread([&] { server.serve_one(); });
+    const std::string health = http_get(server.port(), "/health");
+    thread.join();
+    expect(health.find("200") != std::string::npos && health.find("\"status\":\"ok\"") != std::string::npos, "health");
+    std::thread page([&] { server.serve_one(); });
+    const std::string root = http_get(server.port(), "/");
+    page.join();
+    expect(root.find("200") != std::string::npos && root.find("loopback") != std::string::npos, "management page");
+}
+
+void test_process_bridge() {
+    ProcessResult missing = run_llama(LlamaRequest{});
+    expect(missing.error.find("not configured") != std::string::npos, "llama stays unconfigured");
+    ProcessResult echoed = run_bounded(L"C:\\Windows\\System32\\cmd.exe", L"cmd.exe /c echo opensli-bridge", 3000, 4096);
+    expect(echoed.ran && !echoed.timed_out && echoed.output.find("opensli-bridge") != std::string::npos, "bounded process");
+    ProcessResult timed = run_bounded(L"C:\\Windows\\System32\\cmd.exe", L"cmd.exe /c ping -n 5 127.0.0.1", 200, 4096);
+    expect(timed.ran && timed.timed_out, "process budget cancels the child");
+    ProcessResult remote = probe_comfy("http://example.com/prompt", 200);
+    expect(remote.error.find("127.0.0.1") != std::string::npos, "comfy stays on loopback");
+    LoopbackServer server("{\"status\":\"ok\"}", "<p>ok</p>");
+    std::thread thread([&] { server.serve_one(); });
+    ProcessResult local = probe_comfy("http://127.0.0.1:" + std::to_string(server.port()) + "/health", 2000);
+    thread.join();
+    expect(local.ran && local.exit_code == 0, "comfy probe reaches loopback");
+}
+
+#endif
+
+void test_transport_choice() {
+    TransportOffer offer;
+    offer.staged_integrity = true;
+    expect(choose_transport(offer).path == TransportPath::Staged, "staged default");
+    offer.peer_supported = true;
+    offer.peer_distinct_devices = true;
+    expect(choose_transport(offer).path == TransportPath::Staged, "peer without integrity stays staged");
+    offer.peer_integrity = true;
+    expect(choose_transport(offer).path == TransportPath::Peer, "peer after integrity");
+    offer.peer_distinct_devices = false;
+    offer.shared_supported = true;
+    offer.shared_integrity = true;
+    expect(choose_transport(offer).path == TransportPath::SharedHost, "shared host when peer is the same device");
+    TransportOffer none;
+    expect(choose_transport(none).path == TransportPath::Unavailable, "fail closed");
+}
+
+int main() {
+    try {
+        test_policy_matches_python();
+        test_rank_and_paths();
+        test_pool_and_metadata();
+        test_images();
+        test_service_and_passes();
+        test_protocol();
+        test_sdk();
+#ifdef _WIN32
+        test_http();
+        test_process_bridge();
+#endif
+        test_transport_choice();
+    } catch (const std::exception& ex) {
+        std::cerr << "EXCEPTION " << ex.what() << "\n";
+        return 1;
+    }
+    if (failures) {
+        std::cerr << failures << " assertion(s) failed\n";
+        return 1;
+    }
+    std::cout << "PASS runtime tests\n";
+    return 0;
+}

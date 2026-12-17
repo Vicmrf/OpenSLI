@@ -1,0 +1,106 @@
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <limits>
+#include <stdexcept>
+#include <vector>
+
+// Deadline admission for the presentation runtime.
+// Port of experimental/presentation_policy.py. The policy does not own a GPU,
+// a queue, or a clock. Callers pass monotonic timestamps in milliseconds.
+namespace opensli {
+
+struct Frame {
+    int id = 0;
+    double deadline_ms = 0;
+    int epoch = 0;
+    bool operator==(const Frame& other) const {
+        return id == other.id && deadline_ms == other.deadline_ms && epoch == other.epoch;
+    }
+};
+
+class Scheduler {
+public:
+    Scheduler(int capacity = 3, double margin_ms = 1.0)
+        : capacity_(capacity), margin_(margin_ms) {
+        if (capacity != 2 && capacity != 3) throw std::invalid_argument("invalid configuration");
+        if (!std::isfinite(margin_ms) || margin_ms < 0) throw std::invalid_argument("invalid configuration");
+    }
+
+    void reset() {
+        epoch_ += 1;
+        pending_.clear();
+        samples_.clear();
+        for (auto& path : paths_) path.clear();
+        last_id_ = -1;
+    }
+
+    // transfer, processing and composition are per-path milliseconds for one completed frame.
+    void observe(double transfer, double processing, double composition) {
+        const double parts[3] = {transfer, processing, composition};
+        for (double value : parts) {
+            if (!std::isfinite(value) || value < 0) throw std::invalid_argument("invalid timing");
+        }
+        push_capped(samples_, transfer + processing + composition);
+        for (int i = 0; i < 3; ++i) push_capped(paths_[i], parts[i]);
+    }
+
+    // Conservative until 20 samples exist: infinity, so admit() fails closed.
+    double estimate() const {
+        if (samples_.size() < 20) return std::numeric_limits<double>::infinity();
+        return rank95(samples_) + margin_;
+    }
+
+    // Per-path 95th percentile with the same rank statistic as estimate(), without margin.
+    double path_p95(int path) const {
+        if (path < 0 || path > 2) throw std::invalid_argument("invalid path");
+        if (paths_[path].size() < 20) return std::numeric_limits<double>::infinity();
+        return rank95(paths_[path]);
+    }
+
+    bool admit(const Frame& frame, double now_ms, bool supported = true) {
+        if (!supported || frame.epoch != epoch_ || frame.id <= last_id_) return false;
+        if (!std::isfinite(now_ms) || !std::isfinite(frame.deadline_ms)) return false;
+        if (static_cast<int>(pending_.size()) >= capacity_) return false;
+        const double predicted = estimate() * (static_cast<double>(pending_.size()) + 1.0);
+        if (now_ms + predicted > frame.deadline_ms) return false;
+        pending_.push_back(frame);
+        last_id_ = frame.id;
+        return true;
+    }
+
+    // Removes the frame when it is the queue head. A late head is still removed.
+    bool complete(const Frame& frame, double now_ms) {
+        if (pending_.empty() || !(pending_.front() == frame)) return false;
+        pending_.erase(pending_.begin());
+        return std::isfinite(now_ms) && now_ms <= frame.deadline_ms && frame.epoch == epoch_;
+    }
+
+    int epoch() const { return epoch_; }
+    int pending() const { return static_cast<int>(pending_.size()); }
+
+private:
+    static void push_capped(std::vector<double>& samples, double value) {
+        samples.push_back(value);
+        if (samples.size() > 120) samples.erase(samples.begin());
+    }
+
+    // Matches the Python reference: ordered[ceil(0.95 * n) - 1].
+    static double rank95(const std::vector<double>& samples) {
+        auto ordered = samples;
+        std::sort(ordered.begin(), ordered.end());
+        const auto index = static_cast<size_t>(std::ceil(0.95 * static_cast<double>(ordered.size()))) - 1;
+        return ordered[index];
+    }
+
+    int capacity_;
+    double margin_;
+    std::vector<Frame> pending_;
+    int epoch_ = 0;
+    int last_id_ = -1;
+    std::vector<double> samples_;
+    std::vector<double> paths_[3];
+};
+
+}  // namespace opensli
