@@ -4,16 +4,34 @@ Work on `develop/presentation-runtime` in [PR #1](https://github.com/Vicmrf/Open
 
 ## Current task for Cursor
 
-**Add a bounded asynchronous copy path, still without peer timing.** The Windows checklist and the equal-size staged/shared probes are recorded in [progress](PROGRESS.md) and the [matrix](docs/capability-matrix.md). One RTX 5090 was present. Do not treat those times as a second GPU, USB4, or OCuLink result.
+**Validate the v0.3 copy window on Windows, then work on the owned Vulkan swapchain producer for v0.4.** The capped transfer probe is implemented. Fetch the current branch, preserve local edits and fast-forward only when safe. If the checkout has conflicting work, validate from a separate worktree. Do not stage unrelated local files.
 
-The next software change is a capped number of in-flight copies. Each copy still has a fence and the `0xffbc5371` pattern check. Publishing a time after a failed check remains forbidden. Keep the in-flight cap covered by a test that does not require a second adapter. Direct peer DMA stays unimplemented until two physical devices pass that check. Preserve local edits, fast-forward only when the worktree allows it, and update this task, progress, the matrix and the changelog before pushing to the open PR.
+Run these checks on the RTX 5090 from an x64 developer PowerShell in the repository root. Stop on any failed command.
+
+```powershell
+git status -sb
+git rev-parse HEAD
+cmake -S . -B build-cursor -A x64
+cmake --build build-cursor --config Release --parallel
+ctest --test-dir build-cursor -C Release --output-on-failure
+Push-Location build-cursor/bin/Release
+try {
+    .\OpenSLI.exe --list
+    foreach ($depth in 1,2,3) {
+        .\opensli-runtime.exe --transport --in-flight $depth
+        if ($LASTEXITCODE -ne 0) { throw "Transfer test failed at depth $depth" }
+    }
+} finally { Pop-Location }
+```
+
+For each supported path verify both directions and sizes, integrity, peak equal to the requested depth, and seven timed samples after two warmups. Document any unsupported imports. Record the Windows results in PROGRESS.md and the capability matrix. Do not compare the new readback-inclusive latencies to historical serial timings. Peer DMA stays disabled until two physical adapters and a separate integrity test are available. Leave main and tags alone.
 
 ## Milestones and acceptance criteria
 
 | Version | Scope | In the branch | Evidence still required |
 | --- | --- | --- | --- |
 | v0.2 | Adaptive split rendering and AI benchmarks | Five Orbit policies including gVulkan-style columns. Local llama-bench layer and tensor comparison tools. | Repeat the [matched benchmark](docs/experiments.md) on physical cards. Keep image checks and unsuccessful trials. Verify actual model placement and prompt versus decode rates. |
-| v0.3 | Topology and transport | Device and group information, host staging, verified shared-host import, directional costs in Orbit. Equal-size staged and shared probes in both directions on one adapter, with the pattern checked after each fence. | Bounded asynchronous copies. Measure USB4. Compare internal PCIe and OCuLink when available. Require capability and integrity before peer DMA. |
+| v0.3 | Topology and transport | Device and group information, host staging, verified shared-host import, directional costs in Orbit. Bounded staged and shared probes verify each transfer in both directions. | Repeat the copy-window tests on Windows. Measure USB4. Compare internal PCIe and OCuLink when available. Require capability and integrity before peer DMA. |
 | v0.4 | Completed-frame boundary, Level 0 | Opt-in observation layer and [raw frame adapter](docs/architecture.md#completed-frame-adapter). | Add an owned Vulkan swapchain producer with real completion fences and explicit consent. Validate format, crop, timestamps, discontinuities and safe bypass. Keep desktop capture opt-in and skip protected surfaces. |
 | v0.5 | Secondary presentation and interpolation | Solo, SFR, AFR, helper filtering, Vulkan upscaling and motion-aware midpoints. D3D12 window selects an attached adapter. | Exercise both display locations. Replace the CPU readback and re-upload where supported. Prove chronological output, bounded reuse, reset handling and image quality with moving scenes. |
 | v0.6 | Deadlines and automatic fallback | Tested C++ admission policy, frame slots, C SDK and a short Orbit split pilot. | Connect the scheduler to live presentation. Compare native, primary post and helper post. Drop stale work, lower the multiplier on misses, bypass unsupported paths immediately and demonstrate recovery without queue growth. |

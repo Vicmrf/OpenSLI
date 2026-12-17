@@ -6,6 +6,10 @@ Branch: `develop/presentation-runtime`. Do not merge to `main` or tag v1.0 from 
 
 Follow [the roadmap and Windows checklist](ROADMAP.md). The combined Linux suite now passes 17/17 tests, including a pixel-exact stream test for motion, HUD masking, cuts, frame ID wrap and truncated input. Playback was also exercised across both orders of two software drivers. Windows display ownership and real cross-adapter performance still require physical tests.
 
+## Bounded copies after `7ebe7a3`
+
+Linux Release passed 18/18 CTests including the new Vulkan transport test. The CPU test covers invalid limits, reuse, order, stale data and draining. Vulkan synchronization validation found no errors at depths 1–3 with llvmpipe, SwiftShader and a mixed pair. At each depth llvmpipe produced eight verified rows including shared import. The other configurations reported four staged rows and an unsupported import. A separate local fault test flipped one readback word in the middle of a three-slot run. The probe flagged copy 4 and suppressed all timings. The Windows test executable cross-compiled. Windows hardware results below predate this work.
+
 ## Windows checklist after `3108135`
 
 Date: 17 December 2026. Fresh `build-cursor`, Visual Studio 17 2022, MSVC 19.44.35228.0, Windows SDK 10.0.26100.0. Python policy tests: 6/6. One Vulkan device remained the RTX 5090, PCI `0000:01:00.0`, 32187 MiB, API 1.4, host-import alignment 4096, with a desktop output attached. No second adapter. Cable, power and input-to-photon were not measured.
@@ -65,7 +69,7 @@ On Linux the original runtime passed 4/4 CTests and 6/6 Python policy cases. Wit
 
 - Second physical GPU, USB4, and OCuLink comparison
 - Peer-copy integrity check
-- Bounded in-flight copies; the probes above wait for each fence before the next submit
+- Windows validation of the bounded probe at depths 1, 2 and 3
 - Physical validation of the GPU upscaler and Windows playback window
 - Capturing another process, or an implicit Vulkan layer
 - A llama.cpp timing run (no model is configured)

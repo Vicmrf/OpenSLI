@@ -7,7 +7,7 @@
 
 // The peer-facing stage is separate from both adapters' snapshot stages.
 // Both imports remain alive until after the last fence and device idle.
-class Bridge {
+class SharedTransfer {
     Device &main, &guest;
     Buffer dst{},src{};
     void* memory=nullptr;
@@ -52,10 +52,11 @@ class Bridge {
         }
         throw runtime_error("No compatible coherent host type");
     }
-    void enable(bool yes){
-        main.exchange=yes?dst.b:main.stage.b;guest.exchange=yes?src.b:guest.stage.b;
-        main.imported=guest.imported=yes;
-    }
+public:
+    SharedTransfer(Device& a,Device& b):main(a),guest(b){}
+    SharedTransfer(const SharedTransfer&)=delete;
+    VkBuffer destination()const{return dst.b;}
+    VkBuffer source()const{return src.b;}
     void open(){
         if(!main.a.hostAlignment||!guest.a.hostAlignment)
             throw runtime_error("VK_EXT_external_memory_host missing on one or both adapters");
@@ -72,12 +73,30 @@ class Bridge {
         bind(main,dst,x.memoryTypeBits,bytes);
         bind(guest,src,y.memoryTypeBits,bytes);
     }
+    // The owner drains both queues before releasing the imported buffers.
+    ~SharedTransfer(){
+        dst.release(main.d);src.release(guest.d);
+#ifdef _WIN32
+        _aligned_free(memory);
+#else
+        free(memory);
+#endif
+    }
+};
+
+class Bridge {
+    Device &main, &guest;
+    SharedTransfer sharedBuffers;
+    void enable(bool yes){
+        main.exchange=yes?sharedBuffers.destination():main.stage.b;guest.exchange=yes?sharedBuffers.source():guest.stage.b;
+        main.imported=guest.imported=yes;
+    }
 public:
-    Bridge(Device& a,Device& b):main(a),guest(b){}
+    Bridge(Device& a,Device& b):main(a),guest(b),sharedBuffers(a,b){}
     Bridge(const Bridge&)=delete;
     string select(const string& requested){
         if(requested=="staged")return "Explicit staged copy";
-        try{open();}
+        try{sharedBuffers.open();}
         catch(const exception& e){
             if(requested=="shared")throw;
             return string("Staged fallback. ")+e.what();
@@ -89,44 +108,8 @@ public:
         if(requested=="auto"&&shared>=staged)enable(false);
         return "Verified quarter-frame medians in ms. Staged "+to_string(staged)+", shared "+to_string(shared);
     }
-    // Empty on success. The route stays staged when import cannot be used.
-    string prepare_shared(){
-        try{open();}
-        catch(const exception& e){enable(false);return e.what();}
-        enable(true);
-        return {};
-    }
-    struct CopyTiming{
-        bool ok=false;
-        int samples=0;
-        double median_ms=0,p95_ms=0,p99_ms=0;
-        string error;
-    };
-    // to_primary copies the guest buffer onto the primary. The other direction swaps those roles.
-    // transfer() drops two warmup submits, then waits on each fence before checking the pattern.
-    CopyTiming measure_copy(uint64_t bytes,bool to_primary,U samples){
-        CopyTiming out;
-        try{
-            if(!bytes||bytes>main.bytes||bytes%4)throw runtime_error("unsupported transfer size");
-            Link link=to_primary?transfer(main,guest,bytes,samples):transfer(guest,main,bytes,samples);
-            out.ok=true;
-            out.samples=int(link.t.ms.size());
-            if(out.samples>0){
-                out.median_ms=link.t.med();
-                out.p95_ms=link.t.tail();
-                out.p99_ms=link.t.percentile(.99);
-            }
-        }catch(const exception& e){out.error=e.what();}
-        return out;
-    }
     ~Bridge(){
         enable(false);
         vkDeviceWaitIdle(main.d);vkDeviceWaitIdle(guest.d);
-        dst.release(main.d);src.release(guest.d);
-#ifdef _WIN32
-        _aligned_free(memory);
-#else
-        free(memory);
-#endif
     }
 };

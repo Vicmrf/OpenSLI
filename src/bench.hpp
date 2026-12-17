@@ -121,17 +121,22 @@ Link transfer(Device& main,Device& aux,uint64_t size,U count){
     // Device local -> coherent host mapping -> memcpy -> main device local.
     vector<VkBufferCopy> copy{{0,0,size}};
     Link r{size,{}};
-    aux.clear(opensli::kTransportPattern);main.clear(0);
+    main.clear(0);
+    r.t.ms.reserve(count);
     for(U j=0;j<count+2;j++){
+        // Rotate the payload between trials so a stale copy cannot pass.
+        const U pattern=opensli::kTransportPattern ^ j;
+        aux.clear(pattern);
         auto start=Clock::now();
         aux.begin();aux.download(size,true);aux.submit();aux.wait();
         if(!main.imported)memcpy(main.stage.ptr,aux.stage.ptr,size);
         main.upload(copy);
-        if(j>=2)r.t.ms.push_back(elapsed(start));
+        const double ms=elapsed(start);
+        const auto p=main.snapshot();
+        if(!opensli::copied_words_match(p.data(),p.size(),size,pattern))
+            throw runtime_error("Transfer integrity failure");
+        if(j>=2)r.t.ms.push_back(ms);
     }
-    auto p=main.snapshot();
-    for(size_t j=0;j<p.size();j++)
-        if(p[j]!=(j<size/4?opensli::kTransportPattern:0u))throw runtime_error("Transfer integrity failure");
     return r;
 }
 struct Trial {U k;Stats time;Diff diff;};

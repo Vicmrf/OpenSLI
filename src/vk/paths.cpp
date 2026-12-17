@@ -1,5 +1,5 @@
 #include "paths.hpp"
-#include "../bridge.hpp"
+#include "../transport/copies.hpp"
 #include "../transport/probe.hpp"
 #include <cstring>
 #include <sstream>
@@ -68,61 +68,45 @@ PathMeasurement make_row(const char* name, uint64_t bytes, const char* direction
     return result;
 }
 
-void append_copy(std::vector<PathMeasurement>& out, const char* name, uint64_t bytes, bool to_primary, bool same,
-                 const Bridge::CopyTiming& timing) {
-    const char* direction = to_primary ? "secondary-to-primary" : "primary-to-secondary";
-    if (!timing.ok) {
-        const ProbeBlock block = classify_transport_failure(timing.error.c_str());
-        const PublishedProbe published =
-            publish_probe(block, false, timing.samples, timing.median_ms, timing.p95_ms, timing.p99_ms);
-        std::string detail;
-        const bool named = block == ProbeBlock::MissingExtension || block == ProbeBlock::UnsupportedTransferBuffer ||
-                           timing.error.find("integrity") != std::string::npos ||
-                           timing.error.find("pattern") != std::string::npos;
-        if (!named) detail = timing.error;
-        out.push_back(make_row(name, bytes, direction, same, kTransportPattern, published, detail));
-        return;
-    }
-    const PublishedProbe published =
-        publish_probe(ProbeBlock::None, true, timing.samples, timing.median_ms, timing.p95_ms, timing.p99_ms);
-    out.push_back(make_row(name, bytes, direction, same, kTransportPattern, published, {}));
-}
-
-void measure_pair(std::vector<PathMeasurement>& out, Device& primary, Device& secondary, bool same) {
-    Bridge bridge(primary, secondary);
-    constexpr uint64_t kSizes[] = {65536ull, 230400ull};
-    constexpr U kSamples = 7;
-    for (uint64_t bytes : kSizes) {
-        append_copy(out, "staged", bytes, true, same, bridge.measure_copy(bytes, true, kSamples));
-        append_copy(out, "staged", bytes, false, same, bridge.measure_copy(bytes, false, kSamples));
-    }
-    const std::string shared_error = bridge.prepare_shared();
-    if (!shared_error.empty()) {
-        const ProbeBlock block = classify_transport_failure(shared_error.c_str());
-        if (block == ProbeBlock::MissingExtension || block == ProbeBlock::UnsupportedTransferBuffer) {
-            const PublishedProbe published = publish_probe(block, false, 1, 1, 1, 1);
-            out.push_back(make_row("shared-host", 0, "n/a", same, 0, published, {}));
-        } else {
-            PathMeasurement failed;
-            failed.name = "shared-host";
-            failed.direction = "n/a";
-            failed.same_adapter = same;
-            failed.detail = shared_error;
-            out.push_back(failed);
+void measure_pair(TransportReport& report, Device& primary, Device& secondary, bool same) {
+    for (bool shared : {false, true}) {
+        const char* name = shared ? "shared-host" : "staged";
+        for (bool to_primary : {true, false}) {
+            auto& dst = to_primary ? primary : secondary;
+            auto& src = to_primary ? secondary : primary;
+            const char* direction = to_primary ? "secondary-to-primary" : "primary-to-secondary";
+            uint64_t bytes = 0;
+            try {
+                CopyProbe probe(dst, src, shared, report.limit);
+                for (uint64_t size : {65536ull, 230400ull}) {
+                    bytes = size;
+                    const auto timing = probe.run(bytes, 7);
+                    const auto verified = publish_probe(ProbeBlock::None, timing.ok, timing.samples,
+                        timing.median_ms, timing.p95_ms, timing.p99_ms);
+                    auto row = make_row(name, bytes, direction, same, kTransportPattern, verified, {});
+                    row.peak_in_flight = timing.peak;
+                    report.paths.push_back(row);
+                }
+            } catch (const std::exception& ex) {
+                const auto block = classify_transport_failure(ex.what());
+                const auto failed = publish_probe(block, false, 0, 0, 0, 0);
+                report.paths.push_back(make_row(name, bytes, direction, same, kTransportPattern, failed, ex.what()));
+                // Missing import support is an expected fallback. Failed integrity
+                // or submission must fail the run and suppress partial timings.
+                if (!shared || block == ProbeBlock::CorruptOutput) throw;
+                return;
+            }
         }
-        return;
-    }
-    for (uint64_t bytes : kSizes) {
-        append_copy(out, "shared-host", bytes, true, same, bridge.measure_copy(bytes, true, kSamples));
-        append_copy(out, "shared-host", bytes, false, same, bridge.measure_copy(bytes, false, kSamples));
     }
 }
 
 }  // namespace
 
-TransportReport measure_transports() {
+TransportReport measure_transports(uint32_t limit, bool same_adapter_test) {
     TransportReport report;
+    report.limit = limit;
     try {
+        if (!limit || limit > max_copies) throw std::invalid_argument("copy limit must be 1, 2 or 3");
         Instance instance;
         auto adapters = enumerate(instance.i);
         for (size_t i = 0; i < adapters.size(); ++i) {
@@ -140,7 +124,7 @@ TransportReport measure_transports() {
             report.devices.push_back(record);
         }
         if (adapters.empty()) throw std::runtime_error("no Vulkan device");
-        const bool same = adapters.size() < 2;
+        const bool same = same_adapter_test || adapters.size() < 2;
         const Adapter& primary = adapters[0];
         const Adapter& secondary = same ? adapters[0] : adapters[1];
         const Pixels code = load_shader();
@@ -148,18 +132,23 @@ TransportReport measure_transports() {
         Device secondary_device(secondary, 320, 180, 1);
         primary_device.init(code);
         secondary_device.init(code);
-        measure_pair(report.paths, primary_device, secondary_device, same);
+        measure_pair(report, primary_device, secondary_device, same);
         PathMeasurement peer;
         peer.name = "peer";
         peer.same_adapter = same;
         // External handle support alone cannot establish peer access.
         peer.supported = false;
-        peer.detail = same ? "one physical device; direct peer copy was not attempted"
+        peer.detail = same ? "same adapter; direct peer copy was not attempted"
                            : "peer copy requires a passing integrity check before use";
         if (!same) peer.detail += "; integrity check is not implemented for this pair yet";
         report.paths.push_back(peer);
     } catch (const std::exception& ex) {
         report.error = ex.what();
+        for (auto& row : report.paths) {
+            row.has_time = false;
+            row.samples = 0;
+            row.median_ms = row.p95_ms = row.p99_ms = 0;
+        }
     }
     return report;
 }
@@ -182,6 +171,7 @@ std::vector<uint32_t> render_primary_frame(uint32_t width, uint32_t height) {
 std::string format_transport_report(const TransportReport& report) {
     std::ostringstream out;
     if (!report.error.empty()) out << "error " << report.error << "\n";
+    out << "in_flight_limit " << report.limit << " timing submit_to_observed_readback_fence_ms\n";
     for (const auto& device : report.devices) {
         out << "device " << device.index << " " << device.name << " vendor " << device.vendor
             << " kind " << device.kind << " hardware " << (device.hardware ? "yes" : "no")
@@ -198,12 +188,12 @@ std::string format_transport_report(const TransportReport& report) {
             << " integrity " << (!path.supported ? "n/a" : path.integrity ? "pass" : "fail")
             << " same_adapter " << (path.same_adapter ? "yes" : "no");
         if (path.pattern) {
-            out << " pattern 0x" << std::hex << path.pattern << std::dec;
+            out << " pattern_seed 0x" << std::hex << path.pattern << std::dec;
         } else {
             out << " pattern n/a";
         }
         if (path.has_time) {
-            out << " samples " << path.samples << " median_ms " << path.median_ms << " p95_ms " << path.p95_ms
+            out << " peak_in_flight " << path.peak_in_flight << " samples " << path.samples << " median_ms " << path.median_ms << " p95_ms " << path.p95_ms
                 << " p99_ms " << path.p99_ms;
         }
         out << " detail " << path.detail << "\n";

@@ -14,7 +14,7 @@ int main() {
     bool shared_blocked = false;
     bool closed = transport.error.empty();
     auto timed_copy = [](const opensli::PathMeasurement& path) {
-        return path.integrity && path.has_time && path.samples == 7 && path.pattern == opensli::kTransportPattern &&
+        return path.integrity && path.has_time && path.samples == 7 && path.peak_in_flight == 2 && path.pattern == opensli::kTransportPattern &&
                (path.bytes == 65536 || path.bytes == 230400) &&
                (path.direction == "secondary-to-primary" || path.direction == "primary-to-secondary");
     };

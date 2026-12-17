@@ -6,6 +6,7 @@
 #include "../runtime/service.hpp"
 #include "../runtime/upscale.hpp"
 #include "../transport/probe.hpp"
+#include "../transport/window.hpp"
 #include "../transport/select.hpp"
 #ifdef _WIN32
 #include "../manage/http.hpp"
@@ -312,6 +313,52 @@ void test_process_bridge() {
 
 #endif
 
+void test_copy_window() {
+    auto noop = [](uint32_t, uint32_t) {};
+    for (uint32_t invalid : {0u, 4u, UINT32_MAX}) {
+        bool rejected = false;
+        try { copy_window(invalid, 1, noop, noop, noop); }
+        catch (const std::invalid_argument&) { rejected = true; }
+        expect(rejected, "invalid copy depth rejected");
+    }
+    for (uint32_t cap : {1u, 2u, 3u}) {
+        for (uint32_t count : {1u, 2u, 7u, 1001u}) {
+            uint32_t busy = 0, next = 0, actual = 0;
+            uint32_t id[3]{}, state[3]{};
+            auto peak = copy_window(cap, count,
+                [&](uint32_t slot, uint32_t seq) {
+                    expect(slot < cap && !state[slot], "only a retired slot may be acquired");
+                    state[slot] = 1;
+                    id[slot] = seq;
+                    ++busy;
+                    actual = std::max(actual, busy);
+                    expect(busy <= cap, "hard copy cap");
+                },
+                [&](uint32_t slot, uint32_t seq) {
+                    expect(state[slot] == 1 && id[slot] == seq, "correct source fence");
+                    state[slot] = 2;
+                },
+                [&](uint32_t slot, uint32_t seq) {
+                    expect(state[slot] == 2 && id[slot] == seq && seq == next++, "retire in order");
+                    state[slot] = 0;
+                    --busy;
+                });
+            expect(!busy && next == count && peak == actual && peak == std::min(count, cap), "full drain");
+        }
+    }
+    uint32_t retired = 0;
+    bool stopped = false;
+    try {
+        copy_window(3, 7, noop, noop, [&](uint32_t, uint32_t seq) {
+            const uint32_t word = kTransportPattern ^ (seq == 4 ? 1u : seq);
+            if (!copied_words_match(&word, 1, 4, kTransportPattern ^ seq))
+                throw std::runtime_error("stale transfer");
+            ++retired;
+        });
+    } catch (const std::runtime_error&) { stopped = true; }
+    expect(stopped && retired == 4, "stale middle copy stops the batch");
+}
+
 void test_transport_probe() {
     uint32_t words[4] = {kTransportPattern, kTransportPattern, 0u, 0u};
     expect(copied_words_match(words, 4, 8, kTransportPattern), "pattern matches the copied prefix");
@@ -382,6 +429,7 @@ int main() {
         test_http();
         test_process_bridge();
 #endif
+        test_copy_window();
         test_transport_probe();
         test_transport_choice();
     } catch (const std::exception& ex) {

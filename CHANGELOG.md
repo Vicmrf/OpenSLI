@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Bound transport probes to one, two or three outstanding copies. Verify each sequence after its own fences and suppress timings on corruption. The new measurements include destination readback.
+
 The 0.1 row splitter is available with `--strips --transport staged`. The development branch now includes the Orbit 0.3 preview and the separate presentation runtime.
 
 - Measure staged and shared-host copies at 65536 and 230400 bytes in both directions, and drop times when the pattern check fails.

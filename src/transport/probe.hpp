@@ -5,12 +5,12 @@
 
 namespace opensli {
 
-// Word written by bench.hpp transfer() and checked after the destination fence.
+// XOR the seed with each sequence number to distinguish stale slot contents.
 inline constexpr uint32_t kTransportPattern = 0xffbc5371u;
 
 // copied_bytes of `pattern`, then zeros through word_count. A short or odd size fails closed.
 inline bool copied_words_match(const uint32_t* words, size_t word_count, uint64_t copied_bytes, uint32_t pattern) {
-    if (!words || copied_bytes % 4 != 0 || copied_bytes / 4 > word_count || word_count == 0) return false;
+    if (!words || !copied_bytes || copied_bytes % 4 != 0 || copied_bytes / 4 > word_count || word_count == 0) return false;
     const size_t copied = static_cast<size_t>(copied_bytes / 4);
     for (size_t j = 0; j < word_count; ++j) {
         const uint32_t expect = j < copied ? pattern : 0u;

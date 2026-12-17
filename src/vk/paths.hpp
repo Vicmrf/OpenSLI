@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include <cstdint>
 #include <vector>
 
 namespace opensli {
@@ -10,6 +11,7 @@ struct PathMeasurement {
     std::string direction;
     uint32_t pattern = 0;
     int samples = 0;
+    uint32_t peak_in_flight = 0;
     bool supported = false;
     bool integrity = false;
     bool has_time = false;
@@ -34,12 +36,13 @@ struct DeviceRecord {
 };
 
 struct TransportReport {
+    uint32_t limit = 0;
     std::vector<DeviceRecord> devices;
     std::vector<PathMeasurement> paths;
     std::string error;
 };
 
-TransportReport measure_transports();
+TransportReport measure_transports(uint32_t limit = 2, bool same_adapter_test = false);
 std::string format_transport_report(const TransportReport& report);
 std::vector<uint32_t> render_primary_frame(uint32_t width, uint32_t height);
 
