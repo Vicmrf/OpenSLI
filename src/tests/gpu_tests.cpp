@@ -3,6 +3,7 @@
 #include "../transport/stock_nvidia.hpp"
 #include "../vk/paths.hpp"
 #include "../vk/present.hpp"
+#include <atomic>
 #include <iostream>
 #include <vector>
 
@@ -147,13 +148,18 @@ int main() {
             resized.epoch < 1) {
             ++failures;
         }
-        const opensli::StockSnapshot stock = opensli::read_stock_nvidia();
+        std::remove("link-baseline-gpu.txt");
+        const auto ids = opensli::vulkan_gpu_ids();
+        const opensli::StockSnapshot stock = opensli::read_stock_nvidia(ids, "link-baseline-gpu.txt");
         std::cout << opensli::format_stock_snapshot(stock);
         opensli::InflightCopy live;
         live.begin();
         const bool false_loss = opensli::recover_disconnect(1, 1, live);
-        if (!stock.error.empty() || stock.experimental_loaded || stock.name.find("NVIDIA") == std::string::npos ||
-            stock.pci.empty() || !stock.gen_current.known || stock.gen_current.evidence != opensli::Evidence::Detected ||
+        const bool link_ok = stock.health == (stock.degraded_since_baseline ? opensli::LinkHealth::Degraded : opensli::LinkHealth::Stable);
+        if (!stock.error.empty() || stock.experimental_loaded || stock.assumed_first || stock.selected < 0 ||
+            !stock.vulkan_matched || !stock.devnode_matched || stock.name.find("NVIDIA") == std::string::npos ||
+            stock.pci.empty() || stock.uuid.empty() || stock.instance_id.empty() ||
+            !stock.gen_current.known || stock.gen_current.evidence != opensli::Evidence::Detected ||
             stock.gen_current.value < 1 || !stock.gen_max.known || stock.gen_current.value > stock.gen_max.value ||
             !stock.width_current.known || stock.width_current.value < 1 || !stock.width_max.known ||
             stock.width_current.value > stock.width_max.value || !stock.bar1_bytes.known ||
@@ -161,16 +167,34 @@ int main() {
             stock.resizable_bar.known || stock.usb4_evidence != opensli::Evidence::Detected || !stock.usb4_controller ||
             stock.gpu_on_usb4 || stock.route != opensli::PhysicalRoute::Internal ||
             stock.route_evidence != opensli::Evidence::Detected || stock.degraded_since_baseline ||
-            stock.health != opensli::LinkHealth::Stable || false_loss || live.failed) {
+            !link_ok || stock.replaced || false_loss || live.failed || ids.empty()) {
             ++failures;
         }
-        const opensli::LadderReport ladder = opensli::measure_staged_ladder();
+        if (!ids.empty() && !stock.pci.empty()) {
+            const opensli::LinkPhaseReport phases = opensli::measure_link_phases(stock.pci, [&](std::atomic<bool>& run, std::atomic<bool>& ready) {
+                opensli::keep_adapter_busy(ids.front(), run, ready);
+            });
+            std::cout << opensli::format_link_phases(phases);
+            const auto phase_ok = [](const opensli::LinkReading& reading) {
+                return reading.error.empty() && reading.gen_current.known && reading.width_current.known &&
+                       reading.gen_current.evidence == opensli::Evidence::Detected &&
+                       reading.width_current.evidence == opensli::Evidence::Detected &&
+                       reading.gen_current.value >= 1 && reading.width_current.value >= 1 &&
+                       reading.gen_max.known && reading.width_max.known &&
+                       reading.gen_current.value <= reading.gen_max.value &&
+                       reading.width_current.value <= reading.width_max.value;
+            };
+            if (!phases.error.empty() || !phase_ok(phases.idle) || !phase_ok(phases.during) || !phase_ok(phases.after)) ++failures;
+        }
+        const opensli::LadderReport ladder = opensli::measure_staged_ladder(0, 0);
         std::cout << opensli::format_ladder(ladder);
-        if (!ladder.error.empty() || !ladder.same_adapter || ladder.rows.size() != 18) ++failures;
+        if (!ladder.error.empty() || !ladder.same_adapter || ladder.source_index != 0 || ladder.destination_index != 0 ||
+            ladder.rows.size() != 26) ++failures;
         for (const auto& row : ladder.rows) {
             if (!row.integrity || !row.has_time || row.peer || !row.same_adapter || row.samples != 3 ||
                 row.evidence != opensli::Evidence::HardwareTested || !(row.median_ms > 0 && row.median_ms <= row.p95_ms &&
-                                                                        row.p95_ms <= row.p99_ms)) {
+                                                                        row.p95_ms <= row.p99_ms) ||
+                row.end_median_ms < row.median_ms) {
                 ++failures;
             }
         }

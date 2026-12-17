@@ -4,7 +4,25 @@ Branch: `develop/presentation-runtime`. Do not merge to `main` or tag v1.0 from 
 
 ## Current work
 
-Follow [the roadmap](ROADMAP.md). Processed-output identity, the 5% offload rule, loopback-only workers, and depth-ramp rejection are tested. Stock NVIDIA is the default backend. An opted-in adapter can select nvdriver or another driver later. The stock query below is detected telemetry, not a peer or USB4 result. Encrypted worker transport is the next software task. Helper post, a second display, and peer DMA still require physical validation.
+Follow [the roadmap](ROADMAP.md). Stock NVIDIA stays the default backend. The 17 December link run below is one RTX 5090. It is not a second-GPU, peer, or USB4 result. Loopback workers now seal their messages. Non-loopback stays disabled. Helper post, a second display, and peer DMA still require physical validation.
+
+## Link identity and split timing
+
+Date: 17 December 2026. Release CTest passed 24/24 in 68.49 seconds. `--link` exited 0. No firmware or security setting was changed.
+
+The stock query and Vulkan agreed on one GPU, the RTX 5090 at `0000:01:00.0`. The Windows device node for that bus matched as well. The first NVIDIA device was not assumed. Driver 617.42. BAR1 aperture 34359738368 bytes, detected. The Resizable BAR feature bit was not reported.
+
+PCIe generation was 5 of 5 at idle, during a sustained compute load, and one second after that load. Width was 2 of 16 in all three readings. The GPU's parents reach the internal PCI root and do not include the machine's USB4 controller. The width did not rise while the GPU was busy, so this sample is not an idle downtrain and it is not a USB4 attribution.
+
+Staged copies on that same adapter, three samples, pattern checked. `transfer_ms` stops when the payload is in device memory. `end_ms` includes the full-buffer validation readback. These are not peer times.
+
+| Bytes | A to B transfer / end (ms) | B to A transfer / end (ms) |
+| --- | --- | --- |
+| 4096 | 0.631 / 58.3586 | 0.6149 / 58.7956 |
+| 268435456 | 98.9894 / 158.174 | 99.2016 / 155.72 |
+| 33177600 (3840x2160 RGBA8) | 12.1857 / 68.7663 | 12.683 / 69.7965 |
+
+Moving-scene deadlines of 1000/60 ms and 1000/120 ms both presented 20 native and 20 processed frames in order. Rejected processed images present the native frame and are not counted as processed successes. The 120 Hz static budget trial admitted sharpen and then fell back for all 30 frames; that is a deadline result on one adapter, not a speedup.
 
 ## Stock driver discovery
 

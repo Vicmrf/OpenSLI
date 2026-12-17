@@ -34,6 +34,12 @@ public:
         inflight_ = 0;
     }
 
+    // A dropped socket clears in-flight work and does not spend a nonce.
+    void drop_connection() {
+        open_ = false;
+        inflight_ = 0;
+    }
+
     // A gap past the timeout closes the open window. The last nonce stays
     // spent, so the next higher nonce can proceed and an old one cannot.
     void recover_timeout() {

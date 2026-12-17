@@ -1,9 +1,11 @@
 #include "dx12/probe.hpp"
 #include "manage/http.hpp"
 #include "opensli.h"
+#include "runtime/cli.hpp"
 #include "transport/stock_nvidia.hpp"
 #include "vk/paths.hpp"
 #include "vk/present.hpp"
+#include <atomic>
 #include <chrono>
 #include <iostream>
 #include <stdexcept>
@@ -16,7 +18,7 @@ void usage() {
               << "  --version\n"
               << "  --devices\n"
               << "  --transport [--in-flight 1|2|3]\n"
-              << "  --link\n"
+              << "  --link [--source N --destination N]\n"
               << "  --present\n"
               << "  --pace [--hz 60|120]\n"
               << "  --manage\n"
@@ -33,6 +35,10 @@ int main(int argc, char** argv) {
         bool pace = false;
         int hz = 0;
         uint32_t depth = 0;
+        int source_index = 0;
+        int destination_index = 0;
+        bool source_set = false;
+        bool destination_set = false;
         for (int i = 1; i < argc; ++i) {
             const std::string arg = argv[i];
             if (arg == "--version") {
@@ -47,6 +53,23 @@ int main(int argc, char** argv) {
                 if (value.size() != 1 || value[0] < '1' || value[0] > '3')
                     throw std::invalid_argument("--in-flight expects 1, 2 or 3");
                 depth = static_cast<uint32_t>(value[0] - '0');
+            }
+            else if (arg == "--source" || arg == "--destination") {
+                if (++i >= argc) throw std::invalid_argument("supply an adapter index");
+                int value = 0;
+                try {
+                    value = std::stoi(argv[i]);
+                } catch (const std::exception&) {
+                    throw std::invalid_argument("adapter index");
+                }
+                if (value < 0) throw std::invalid_argument("adapter index");
+                if (arg == "--source") {
+                    source_index = value;
+                    source_set = true;
+                } else {
+                    destination_index = value;
+                    destination_set = true;
+                }
             }
             else if (arg == "--present") present = true;
             else if (arg == "--pace") pace = true;
@@ -65,12 +88,21 @@ int main(int argc, char** argv) {
         }
         if (depth && !transport) throw std::invalid_argument("--in-flight requires --transport");
         if (hz && !pace) throw std::invalid_argument("--hz requires --pace");
+        if ((source_set || destination_set) && !link) throw std::invalid_argument("--source and --destination require --link");
         if (link) {
-            const opensli::StockSnapshot stock = opensli::read_stock_nvidia();
+            const auto ids = opensli::vulkan_gpu_ids();
+            const opensli::StockSnapshot stock = opensli::read_stock_nvidia(ids, "link-baseline.txt");
             std::cout << opensli::format_stock_snapshot(stock);
-            const opensli::LadderReport ladder = opensli::measure_staged_ladder();
+            const opensli::LadderReport ladder = opensli::measure_staged_ladder(source_index, destination_index);
             std::cout << opensli::format_ladder(ladder);
-            if (!stock.error.empty() || !ladder.error.empty()) return 1;
+            opensli::LinkPhaseReport phases;
+            if (stock.error.empty() && !stock.pci.empty() && !ids.empty()) {
+                phases = opensli::measure_link_phases(stock.pci, [&](std::atomic<bool>& run, std::atomic<bool>& ready) {
+                    opensli::keep_adapter_busy(ids.front(), run, ready);
+                });
+                std::cout << opensli::format_link_phases(phases);
+            }
+            if (!stock.error.empty() || !ladder.error.empty() || !phases.error.empty()) return 1;
         }
         if (transport) {
             const opensli::TransportReport report = opensli::measure_transports(depth ? depth : 2);
@@ -131,7 +163,7 @@ int main(int argc, char** argv) {
                 return 1;
             }
         }
-        if (!manage) return (transport || present || pace) ? 0 : 2;
+        if (!manage) return opensli::command_exit_code(link || transport || present || pace);
         const std::string json =
             std::string("{\"status\":\"ok\",\"version\":\"") + OPENSLI_VERSION_STRING +
             "\",\"cable\":\"unknown (cable not detected)\",\"input_to_photon\":\"not instrumented\"}";

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Exit 0 from `opensli-runtime --link` after a successful read. Select the staged-ladder adapters explicitly, and match each NVIDIA GPU by PCI address and UUID instead of taking the first device.
+- Sample PCIe generation and width at idle, under load, and after load. Keep a link baseline so a later narrower sample of the same adapter is degradation, and so a different identity is a replacement.
+- Report transfer time separately from full-buffer validation. Present the native frame when processed RGB does not match the sharpen reference, and do not count that frame as a processed success.
+- Seal loopback worker messages with AES-GCM. Non-loopback stays disabled. Bound nvidia-smi and socket waits.
 - Read stock NVIDIA identity, PCIe generation and width, and the BAR1 aperture from the installed driver. Keep Resizable BAR unknown when the query does not report it.
 - Time same-adapter staged copies from 4 KiB to 256 MiB in both directions. Label them hardware-tested only after the pattern check, and do not treat them as peer or USB4 results.
 - Keep stock NVIDIA as the default copy backend and add an opt-in adapter seam for nvdriver or another driver. Advertised peer support does not select a direct copy.

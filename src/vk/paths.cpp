@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstring>
 #include <sstream>
+#include <thread>
 
 namespace opensli {
 namespace {
@@ -174,41 +175,66 @@ std::vector<uint32_t> render_primary_frame(uint32_t width, uint32_t height) {
     return frame;
 }
 
-LadderReport measure_staged_ladder() {
+std::string uuid_hex(const Adapter& adapter) {
+    static const char* digits = "0123456789abcdef";
+    std::string out(32, '0');
+    for (int i = 0; i < 16; ++i) {
+        const auto byte = static_cast<unsigned>(adapter.id.deviceUUID[static_cast<size_t>(i)]);
+        out[static_cast<size_t>(i * 2)] = digits[(byte >> 4) & 15];
+        out[static_cast<size_t>(i * 2 + 1)] = digits[byte & 15];
+    }
+    return out;
+}
+
+bool same_physical(const Adapter& left, const Adapter& right) {
+    if (left.pci != "unknown" && left.pci == right.pci) return true;
+    return uuid_hex(left) == uuid_hex(right);
+}
+
+LadderReport measure_staged_ladder(int source_index, int destination_index) {
     LadderReport report;
-    report.same_adapter = true;
+    report.source_index = source_index;
+    report.destination_index = destination_index;
     try {
         Instance instance;
         auto adapters = enumerate(instance.i);
-        if (adapters.size() != 1) throw std::runtime_error("the staged ladder needs the single enumerated adapter");
+        if (source_index < 0 || destination_index < 0 ||
+            source_index >= static_cast<int>(adapters.size()) || destination_index >= static_cast<int>(adapters.size())) {
+            throw std::runtime_error("staged ladder source or destination is outside the enumerated adapters");
+        }
+        report.same_adapter = same_physical(adapters[static_cast<size_t>(source_index)], adapters[static_cast<size_t>(destination_index)]);
         const Pixels code = load_shader();
-        Device source(adapters[0], 8192, 8192, 1);
-        Device destination(adapters[0], 8192, 8192, 1);
+        Device source(adapters[static_cast<size_t>(source_index)], 8192, 8192, 1);
+        Device destination(adapters[static_cast<size_t>(destination_index)], 8192, 8192, 1);
         source.init(code);
         destination.init(code);
+        const uint64_t frames[] = {1280ull * 720 * 4, 1920ull * 1080 * 4, 2560ull * 1440 * 4, 3840ull * 2160 * 4};
         for (bool to_destination : {true, false}) {
             Device& dst = to_destination ? destination : source;
             Device& src = to_destination ? source : destination;
             CopyProbe probe(dst, src, false, 1);
-            for (int step = 0; step < kTransferSteps; ++step) {
-                const uint64_t bytes = transfer_step_bytes(step);
+            auto record = [&](uint64_t bytes, bool frame_payload) {
                 LadderRow row;
                 row.bytes = bytes;
                 row.a_to_b = to_destination;
-                row.same_adapter = true;
-                const auto timing = probe.run(bytes, 3);
-                const auto published = publish_probe(ProbeBlock::None, timing.ok, timing.samples, timing.median_ms,
-                                                      timing.p95_ms, timing.p99_ms);
-                row.integrity = published.integrity;
-                row.has_time = published.has_time;
-                row.samples = published.samples;
-                row.median_ms = published.median_ms;
-                row.p95_ms = published.p95_ms;
-                row.p99_ms = published.p99_ms;
-                row.evidence = published.integrity && published.has_time ? Evidence::HardwareTested : Evidence::Unknown;
+                row.same_adapter = report.same_adapter;
+                row.frame_payload = frame_payload;
                 row.peer = false;
+                const auto timing = probe.run_split(bytes, 3);
+                row.integrity = timing.ok;
+                row.has_time = timing.ok && timing.samples == 3 && timing.transfer_median_ms > 0 && timing.end_median_ms >= timing.transfer_median_ms;
+                row.samples = timing.samples;
+                row.median_ms = timing.transfer_median_ms;
+                row.p95_ms = timing.transfer_p95_ms;
+                row.p99_ms = timing.transfer_p99_ms;
+                row.end_median_ms = timing.end_median_ms;
+                row.end_p95_ms = timing.end_p95_ms;
+                row.end_p99_ms = timing.end_p99_ms;
+                row.evidence = row.integrity && row.has_time ? Evidence::HardwareTested : Evidence::Unknown;
                 report.rows.push_back(row);
-            }
+            };
+            for (int step = 0; step < kTransferSteps; ++step) record(transfer_step_bytes(step), false);
+            for (uint64_t bytes : frames) record(bytes, true);
         }
     } catch (const std::exception& ex) {
         report.error = ex.what();
@@ -217,21 +243,63 @@ LadderReport measure_staged_ladder() {
             row.integrity = false;
             row.evidence = Evidence::Unknown;
             row.median_ms = row.p95_ms = row.p99_ms = 0;
+            row.end_median_ms = row.end_p95_ms = row.end_p99_ms = 0;
         }
     }
     return report;
 }
 
+std::vector<ExternalGpuId> vulkan_gpu_ids() {
+    std::vector<ExternalGpuId> ids;
+    Instance instance;
+    for (const Adapter& adapter : enumerate(instance.i)) {
+        if (adapter.prop.vendorID != 0x10DEu) continue;
+        ExternalGpuId id;
+        id.pci = adapter.pci;
+        id.uuid_hex = uuid_hex(adapter);
+        ids.push_back(id);
+    }
+    return ids;
+}
+
+void keep_adapter_busy(const ExternalGpuId& id, std::atomic<bool>& run, std::atomic<bool>& ready) {
+    try {
+        Instance instance;
+        auto adapters = enumerate(instance.i);
+        const Adapter* found = nullptr;
+        for (const Adapter& adapter : adapters) {
+            if (adapter.pci == id.pci || uuid_hex(adapter) == id.uuid_hex) found = &adapter;
+        }
+        if (!found) return;
+        Device device(*found, 640, 360, 1);
+        device.init(load_shader());
+        ready.store(true);
+        while (run.load()) {
+            device.render(0, false, 0);
+            device.wait();
+        }
+    } catch (const std::exception&) {
+        ready.store(false);
+    }
+}
+
 std::string format_ladder(const LadderReport& report) {
     std::ostringstream out;
     if (!report.error.empty()) out << "ladder_error " << report.error << "\n";
-    out << "ladder same_adapter " << (report.same_adapter ? "yes" : "no")
-        << " peer no evidence label follows each verified staged copy\n";
+    out << "ladder source " << report.source_index << " destination " << report.destination_index
+        << " same_adapter " << (report.same_adapter ? "yes" : "no")
+        << " peer no transfer_ms is the copy and end_ms includes validation\n";
     for (const auto& row : report.rows) {
-        out << "staged bytes " << row.bytes << " direction " << (row.a_to_b ? "a-to-b" : "b-to-a")
-            << " samples " << row.samples << " median_ms " << row.median_ms << " p95_ms " << row.p95_ms
-            << " p99_ms " << row.p99_ms << " integrity " << (row.integrity ? "yes" : "no")
-            << " evidence " << evidence_label(row.evidence) << " same_adapter yes peer no\n";
+        out << (row.frame_payload ? "frame" : "staged") << " bytes " << row.bytes
+            << " direction " << (row.a_to_b ? "a-to-b" : "b-to-a")
+            << " samples " << row.samples
+            << " transfer_median_ms " << row.median_ms << " transfer_p95_ms " << row.p95_ms
+            << " transfer_p99_ms " << row.p99_ms
+            << " end_median_ms " << row.end_median_ms << " end_p95_ms " << row.end_p95_ms
+            << " end_p99_ms " << row.end_p99_ms
+            << " integrity " << (row.integrity ? "yes" : "no")
+            << " evidence " << evidence_label(row.evidence)
+            << " same_adapter " << (row.same_adapter ? "yes" : "no") << " peer no\n";
     }
     return out.str();
 }
@@ -326,19 +394,22 @@ MatchedPresent measure_cycles(const Pixels& source, uint32_t width, uint32_t hei
     Device device(adapters[0], width, height, 1);
     device.historyBytes = 8ull * width * height;
     device.init(load_spirv("post.spv"));
+    bool content_ok = false;
     auto sharpen = [&] {
         device.post(source, 1, 1, 0, true, {});
         report.primary_frame = device.collect();
+        const auto reference = expected_sharpen_rgb(source, width, height);
+        content_ok = rgb_matches_reference(report.primary_frame, reference);
         for (auto& pixel : report.primary_frame) {
-            if ((pixel >> 24) != 1u) throw std::runtime_error("Post identity error");
+            if ((pixel >> 24) != 1u) content_ok = false;
             pixel |= 0xff000000u;
         }
     };
 
     // Warm both paths outside the measured series.
-    present(source, id);
+        present(source, id);
     sharpen();
-    present(report.primary_frame, id);
+    present(content_ok ? report.primary_frame : source, id);
     Series native, native_call, primary, primary_call, post;
     Scheduler scheduler(2, 1.0);
     for (int i = 0; i < frames; ++i) {
@@ -352,7 +423,7 @@ MatchedPresent measure_cycles(const Pixels& source, uint32_t width, uint32_t hei
         const auto start = Clock::now();
         sharpen();
         const auto ready = Clock::now();
-        const double call = present(report.primary_frame, id);
+        const double call = present(content_ok ? report.primary_frame : source, id);
         const auto end = Clock::now();
         primary.add(elapsed_ms(start, end), end);
         primary_call.add(call, end);
@@ -369,7 +440,7 @@ MatchedPresent measure_cycles(const Pixels& source, uint32_t width, uint32_t hei
         if (admitted) sharpen();
         const auto ready = Clock::now();
         const double spent = elapsed_ms(start, ready);
-        const bool use_post = admitted && spent + scheduler.path_p95(2) <= budget_ms;
+        const bool use_post = admitted && content_ok && spent + scheduler.path_p95(2) <= budget_ms;
         present(use_post ? report.primary_frame : source, id);
         const auto end = Clock::now();
         const double elapsed = elapsed_ms(start, end);
@@ -418,12 +489,26 @@ MovingScene measure_moving_scene(uint32_t width, uint32_t height, int frames, in
         for (auto& pixel : image) pixel |= 0xff000000u;
         return present(image, id);
     };
+    auto content_ok = [&](const Pixels& posted, const Pixels& image, int index, int previous, const Pixels* prior) {
+        const auto reference = expected_sharpen_rgb(image, width, height);
+        const bool rgb = rgb_matches_reference(posted, reference);
+        const bool order = classify_processed_output(posted, index, previous, &image, prior) == OutputFault::Ok;
+        return accept_processed_present(rgb, order).present_processed;
+    };
     MovingScene scene;
     scene.hz = hz;
     scene.output_ok = true;
     FrameOrder native_order, post_order;
     present(frame_at(0), id);
-    present_opaque(sharpen(frame_at(0), 0));
+    {
+        const auto warmup = frame_at(0);
+        const auto posted = sharpen(warmup, 0);
+        if (content_ok(posted, warmup, 0, -1, nullptr)) present_opaque(posted);
+        else {
+            scene.output_ok = false;
+            present(warmup, id);
+        }
+    }
     Series native, primary;
     Scheduler scheduler(2, 1.0);
     for (int i = 0; i < frames; ++i) {
@@ -442,8 +527,7 @@ MovingScene measure_moving_scene(uint32_t width, uint32_t height, int frames, in
         const auto posted = sharpen(image, i);
         const auto ready = Clock::now();
         const Pixels* prior = previous_post < 0 ? nullptr : &previous_post_image;
-        const OutputFault fault = classify_processed_output(posted, i, previous_post, &image, prior);
-        if (fault == OutputFault::Ok) {
+        if (content_ok(posted, image, i, previous_post, prior)) {
             const int found = processed_tag_index(posted);
             const int before = post_order.accepted;
             post_order.observe(found);
@@ -452,11 +536,12 @@ MovingScene measure_moving_scene(uint32_t width, uint32_t height, int frames, in
                 previous_post = found;
                 previous_post_image = posted;
             }
+            present_opaque(posted);
         } else {
             post_order.ok = false;
             scene.output_ok = false;
+            present(image, id);
         }
-        present_opaque(posted);
         const auto end = Clock::now();
         primary.add(elapsed_ms(start, end), end);
         scheduler.observe(0, elapsed_ms(start, ready), elapsed_ms(ready, end));
@@ -472,14 +557,13 @@ MovingScene measure_moving_scene(uint32_t width, uint32_t height, int frames, in
         if (admitted) posted = sharpen(image, i);
         const auto ready = Clock::now();
         const double spent = elapsed_ms(start, ready);
-        const bool use_post = admitted && spent + scheduler.path_p95(2) <= budget;
+        const Pixels* budget_prior = previous_budget < 0 ? nullptr : &previous_budget_image;
+        const bool accepted = admitted && content_ok(posted, image, i, previous_budget, budget_prior);
+        const bool use_post = accepted && spent + scheduler.path_p95(2) <= budget;
+        if (admitted && !accepted) scene.output_ok = false;
         if (use_post) {
-            const Pixels* prior = previous_budget < 0 ? nullptr : &previous_budget_image;
-            if (classify_processed_output(posted, i, previous_budget, &image, prior) != OutputFault::Ok) scene.output_ok = false;
-            else {
-                previous_budget = processed_tag_index(posted);
-                previous_budget_image = posted;
-            }
+            previous_budget = processed_tag_index(posted);
+            previous_budget_image = posted;
             present_opaque(posted);
         } else {
             if (scene_marker_index(image, width, height) != i || !scene_frame_matches(image, i, width, height))
@@ -507,13 +591,15 @@ MovingScene measure_moving_scene(uint32_t width, uint32_t height, int frames, in
         if (use_post) {
             const auto posted = sharpen(image, i);
             const Pixels* prior = previous_mixed < 0 ? nullptr : &previous_mixed_image;
-            if (classify_processed_output(posted, i, previous_mixed, &image, prior) != OutputFault::Ok) scene.output_ok = false;
-            else {
+            if (!content_ok(posted, image, i, previous_mixed, prior)) {
+                scene.output_ok = false;
+                present(image, id);
+            } else {
                 previous_mixed = processed_tag_index(posted);
                 previous_mixed_image = posted;
                 ++scene.mixed_checked;
+                present_opaque(posted);
             }
-            present_opaque(posted);
         } else if (scene_marker_index(image, width, height) == i && scene_frame_matches(image, i, width, height)) {
             ++scene.mixed_checked;
             present(image, id);
@@ -532,8 +618,8 @@ MovingScene measure_moving_scene(uint32_t width, uint32_t height, int frames, in
     scene.cycles.helper_post = false;
     scene.cycles.helper_detail = std::to_string(adapters.size()) +
                                  " Vulkan adapter(s), helper post and peer copy disabled";
-    scene.cycles.detail = "repeatable moving scene. Native identity is the marker. Processed identity is the shader tag "
-                          "on the collected output. Mixed fallback checks the buffer that was presented. "
+    scene.cycles.detail = "repeatable moving scene. Native identity is the marker. Processed RGB is compared with the CPU sharpen reference. "
+                          "A rejected frame is presented native and is not a processed success. "
                           "Totals include upload and the presentation fence. Primary also includes sharpen and readback. "
                           "refresh_hz " + std::to_string(hz) + ". No scanout or photon timing.";
     return scene;

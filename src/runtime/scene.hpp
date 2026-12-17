@@ -1,4 +1,5 @@
 #pragma once
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -86,6 +87,76 @@ inline int processed_tag_index(const std::vector<uint32_t>& image) {
         if ((pixel >> 24) != tag) return -1;
     }
     return static_cast<int>(tag - 1u);
+}
+
+// Scale 1, sharpen only, first frame. This is the CPU image of post.comp for that mode.
+// The alpha byte is left clear so a later tag cannot satisfy the check.
+inline std::vector<uint32_t> expected_sharpen_rgb(const std::vector<uint32_t>& source, uint32_t width, uint32_t height) {
+    if (width == 0 || height == 0 || source.size() != static_cast<size_t>(width) * height) return {};
+    auto unpack = [](uint32_t pixel, float& r, float& g, float& b) {
+        r = static_cast<float>(pixel & 255u) / 255.f;
+        g = static_cast<float>((pixel >> 8) & 255u) / 255.f;
+        b = static_cast<float>((pixel >> 16) & 255u) / 255.f;
+    };
+    auto pack = [](float r, float g, float b) {
+        auto byte = [](float channel) {
+            const float clamped = channel < 0.f ? 0.f : (channel > 1.f ? 1.f : channel);
+            return static_cast<uint32_t>(std::lround(clamped * 255.f));
+        };
+        return byte(r) | (byte(g) << 8) | (byte(b) << 16);
+    };
+    auto at = [&](int x, int y, float& r, float& g, float& b) {
+        if (x < 0) x = 0;
+        if (y < 0) y = 0;
+        if (x >= static_cast<int>(width)) x = static_cast<int>(width) - 1;
+        if (y >= static_cast<int>(height)) y = static_cast<int>(height) - 1;
+        unpack(source[static_cast<size_t>(y) * width + static_cast<uint32_t>(x)], r, g, b);
+    };
+    std::vector<uint32_t> image(source.size());
+    for (uint32_t y = 0; y < height; ++y) {
+        for (uint32_t x = 0; x < width; ++x) {
+            float r, g, b;
+            at(static_cast<int>(x), static_cast<int>(y), r, g, b);
+            float nr = 0, ng = 0, nb = 0;
+            const int offsets[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+            for (const auto& offset : offsets) {
+                float ar, ag, ab;
+                at(static_cast<int>(x) + offset[0], static_cast<int>(y) + offset[1], ar, ag, ab);
+                nr += ar;
+                ng += ag;
+                nb += ab;
+            }
+            nr *= 0.25f;
+            ng *= 0.25f;
+            nb *= 0.25f;
+            r += 0.35f * (r - nr);
+            g += 0.35f * (g - ng);
+            b += 0.35f * (b - nb);
+            image[static_cast<size_t>(y) * width + x] = pack(r, g, b);
+        }
+    }
+    return image;
+}
+
+inline bool rgb_matches_reference(const std::vector<uint32_t>& output, const std::vector<uint32_t>& reference) {
+    if (output.empty() || output.size() != reference.size()) return false;
+    for (size_t i = 0; i < output.size(); ++i) {
+        if ((output[i] & 0x00ffffffu) != (reference[i] & 0x00ffffffu)) return false;
+    }
+    return true;
+}
+
+struct ProcessedPresent {
+    bool present_processed = false;
+    bool count_success = false;
+};
+
+// A bad image or a bad order presents the native frame and is not a processed success.
+inline ProcessedPresent accept_processed_present(bool content_ok, bool order_ok) {
+    ProcessedPresent choice;
+    choice.present_processed = content_ok && order_ok;
+    choice.count_success = choice.present_processed;
+    return choice;
 }
 
 inline bool processed_rgb_differs(const std::vector<uint32_t>& output, const std::vector<uint32_t>& source) {

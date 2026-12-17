@@ -5,28 +5,42 @@
 #define NOMINMAX
 #include <windows.h>
 #include <cfgmgr32.h>
+#include <devpropdef.h>
+#include <algorithm>
 #include <cctype>
+#include <chrono>
+#include <cstdio>
 #include <sstream>
 #include <string>
 #include <vector>
 
 namespace opensli {
 namespace {
+constexpr int kQueryBoundMs = 20000;
+constexpr size_t kQueryBoundBytes = 1024 * 1024;
+
 std::string trim(std::string text) {
     while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) text.erase(text.begin());
     while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) text.pop_back();
     return text;
 }
 
-std::string capture_nvidia_smi() {
+std::string capture_nvidia_smi(std::string& error) {
+    error.clear();
     wchar_t path[MAX_PATH];
-    if (!SearchPathW(nullptr, L"nvidia-smi.exe", nullptr, MAX_PATH, path, nullptr)) return {};
+    if (!SearchPathW(nullptr, L"nvidia-smi.exe", nullptr, MAX_PATH, path, nullptr)) {
+        error = "nvidia-smi was not found";
+        return {};
+    }
     SECURITY_ATTRIBUTES security{};
     security.nLength = sizeof(security);
     security.bInheritHandle = TRUE;
     HANDLE read_pipe = nullptr;
     HANDLE write_pipe = nullptr;
-    if (!CreatePipe(&read_pipe, &write_pipe, &security, 0)) return {};
+    if (!CreatePipe(&read_pipe, &write_pipe, &security, 0)) {
+        error = "nvidia-smi pipe was not created";
+        return {};
+    }
     SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
@@ -40,20 +54,45 @@ std::string capture_nvidia_smi() {
     if (!CreateProcessW(path, command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process)) {
         CloseHandle(read_pipe);
         CloseHandle(write_pipe);
+        error = "nvidia-smi did not start";
         return {};
     }
     CloseHandle(write_pipe);
     std::string output;
-    char buffer[4096];
-    DWORD read = 0;
-    while (ReadFile(read_pipe, buffer, sizeof(buffer), &read, nullptr) && read) output.append(buffer, buffer + read);
-    WaitForSingleObject(process.hProcess, 20000);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kQueryBoundMs);
+    bool bounded = false;
+    for (;;) {
+        DWORD available = 0;
+        if (PeekNamedPipe(read_pipe, nullptr, 0, nullptr, &available, nullptr) && available && output.size() < kQueryBoundBytes) {
+            const size_t room = kQueryBoundBytes - output.size();
+            std::string chunk(std::min(room, static_cast<size_t>(available)), '\0');
+            DWORD read = 0;
+            if (ReadFile(read_pipe, chunk.data(), static_cast<DWORD>(chunk.size()), &read, nullptr) && read) {
+                chunk.resize(read);
+                output += chunk;
+            }
+        }
+        const DWORD wait = WaitForSingleObject(process.hProcess, 50);
+        if (wait == WAIT_OBJECT_0) break;
+        if (std::chrono::steady_clock::now() >= deadline || output.size() >= kQueryBoundBytes) {
+            TerminateProcess(process.hProcess, 1);
+            bounded = true;
+            break;
+        }
+    }
     DWORD code = 1;
     GetExitCodeProcess(process.hProcess, &code);
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
     CloseHandle(read_pipe);
-    if (code != 0) return {};
+    if (bounded) {
+        error = "nvidia-smi exceeded the time or output bound";
+        return {};
+    }
+    if (code != 0) {
+        error = "nvidia-smi exited nonzero";
+        return {};
+    }
     return output;
 }
 
@@ -81,49 +120,186 @@ StockField detected_int(int value, const char* source) {
     return field;
 }
 
-void apply_query(StockSnapshot& snapshot, const std::string& query) {
+struct GpuQuery {
+    std::string name;
+    std::string pci;
+    std::string uuid;
+    std::string driver;
+    StockField gen_current;
+    StockField gen_max;
+    StockField width_current;
+    StockField width_max;
+    StockField bar1_bytes;
+};
+
+std::vector<GpuQuery> parse_gpus(const std::string& query) {
     enum class Section { None, Gen, Width, Bar };
+    std::vector<GpuQuery> gpus;
+    GpuQuery current;
+    bool open = false;
     Section section = Section::None;
-    bool saw_gpu = false;
+    std::string driver;
     std::istringstream lines(query);
     std::string line;
+    auto push = [&] {
+        if (!open) return;
+        if (current.driver.empty()) current.driver = driver;
+        gpus.push_back(current);
+        current = {};
+        open = false;
+        section = Section::None;
+    };
     while (std::getline(lines, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         const auto colon = line.find(':');
         const std::string key = trim(colon == std::string::npos ? line : line.substr(0, colon));
         const std::string value = colon == std::string::npos ? std::string{} : trim(line.substr(colon + 1));
         if (key == "Product Name") {
-            if (saw_gpu) break;
-            saw_gpu = true;
-            snapshot.name = value;
-        } else if (key == "Driver Version" && snapshot.driver_version.empty()) {
-            snapshot.driver_version = value;
-        } else if (key == "Bus Id" && snapshot.pci.empty()) {
-            snapshot.pci = value;
+            push();
+            current.name = value;
+            open = true;
+        } else if (key == "Driver Version" && driver.empty()) {
+            driver = value;
+            if (open && current.driver.empty()) current.driver = value;
+        } else if (key == "Bus Id" && open && current.pci.empty()) {
+            current.pci = value;
+        } else if (key == "GPU UUID" && open && current.uuid.empty()) {
+            current.uuid = value;
         } else if (key == "PCIe Generation") {
             section = Section::Gen;
         } else if (key == "Link Width") {
             section = Section::Width;
         } else if (key == "BAR1 Memory Usage") {
             section = Section::Bar;
-        } else if (section == Section::Gen && key == "Max" && !snapshot.gen_max.known) {
-            snapshot.gen_max = detected_int(parse_int(value), "nvidia-smi PCIe Generation Max");
-        } else if (section == Section::Gen && key == "Current" && !snapshot.gen_current.known) {
-            snapshot.gen_current = detected_int(parse_int(value), "nvidia-smi PCIe Generation Current");
-        } else if (section == Section::Width && key == "Max" && !snapshot.width_max.known) {
-            snapshot.width_max = detected_int(parse_int(value), "nvidia-smi Link Width Max");
-        } else if (section == Section::Width && key == "Current" && !snapshot.width_current.known) {
-            snapshot.width_current = detected_int(parse_int(value), "nvidia-smi Link Width Current");
-        } else if (section == Section::Bar && key == "Total" && !snapshot.bar1_bytes.known) {
+        } else if (open && section == Section::Gen && key == "Max" && !current.gen_max.known) {
+            current.gen_max = detected_int(parse_int(value), "nvidia-smi PCIe Generation Max");
+        } else if (open && section == Section::Gen && key == "Current" && !current.gen_current.known) {
+            current.gen_current = detected_int(parse_int(value), "nvidia-smi PCIe Generation Current");
+        } else if (open && section == Section::Width && key == "Max" && !current.width_max.known) {
+            current.width_max = detected_int(parse_int(value), "nvidia-smi Link Width Max");
+        } else if (open && section == Section::Width && key == "Current" && !current.width_current.known) {
+            current.width_current = detected_int(parse_int(value), "nvidia-smi Link Width Current");
+        } else if (open && section == Section::Bar && key == "Total" && !current.bar1_bytes.known) {
             const int mib = parse_int(value);
             if (mib > 0 && value.find("MiB") != std::string::npos) {
-                snapshot.bar1_bytes.known = true;
-                snapshot.bar1_bytes.value = static_cast<int64_t>(mib) * 1024 * 1024;
-                snapshot.bar1_bytes.evidence = Evidence::Detected;
-                snapshot.bar1_bytes.source = "nvidia-smi BAR1 Memory Usage Total";
+                current.bar1_bytes.known = true;
+                current.bar1_bytes.value = static_cast<int64_t>(mib) * 1024 * 1024;
+                current.bar1_bytes.evidence = Evidence::Detected;
+                current.bar1_bytes.source = "nvidia-smi BAR1 Memory Usage Total";
             }
         }
     }
+    push();
+    return gpus;
+}
+
+struct PciLoc {
+    unsigned domain = 0;
+    unsigned bus = 0;
+    unsigned device = 0;
+    unsigned function = 0;
+    bool ok = false;
+};
+
+PciLoc parse_pci(const std::string& text) {
+    PciLoc loc;
+    unsigned domain = 0, bus = 0, device = 0, function = 0;
+    if (std::sscanf(text.c_str(), "%x:%x:%x.%u", &domain, &bus, &device, &function) == 4) {
+        loc = {domain, bus, device, function, true};
+    }
+    return loc;
+}
+
+std::string canonical_pci(const PciLoc& loc) {
+    char buffer[32];
+    std::snprintf(buffer, sizeof(buffer), "%04x:%02x:%02x.%u", loc.domain, loc.bus, loc.device, loc.function);
+    return buffer;
+}
+
+bool pci_equal(const std::string& left, const std::string& right) {
+    const PciLoc a = parse_pci(left);
+    const PciLoc b = parse_pci(right);
+    return a.ok && b.ok && a.domain == b.domain && a.bus == b.bus && a.device == b.device && a.function == b.function;
+}
+
+std::string compact_hex(std::string text) {
+    if (text.rfind("GPU-", 0) == 0) text.erase(0, 4);
+    std::string out;
+    for (char c : text) {
+        if (c == '-' || c == '{' || c == '}' || c == ' ') continue;
+        if (c >= 'A' && c <= 'F') c = static_cast<char>(c - 'A' + 'a');
+        if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) out.push_back(c);
+    }
+    return out;
+}
+
+std::string mixed_endian(const std::string& hex) {
+    if (hex.size() != 32) return {};
+    std::string out = hex;
+    auto rev = [&](int a, int b) {
+        std::swap(out[a * 2], out[b * 2]);
+        std::swap(out[a * 2 + 1], out[b * 2 + 1]);
+    };
+    rev(0, 3);
+    rev(1, 2);
+    rev(4, 5);
+    rev(6, 7);
+    return out;
+}
+
+bool uuid_equal(const std::string& nvidia, const std::string& vulkan) {
+    const std::string left = compact_hex(nvidia);
+    const std::string right = compact_hex(vulkan);
+    if (left.size() != 32 || right.size() != 32) return false;
+    return left == right || left == mixed_endian(right) || mixed_endian(left) == right;
+}
+
+struct DevNode {
+    std::wstring instance;
+    PciLoc loc;
+};
+
+std::vector<std::wstring> pci_ids() {
+    std::vector<std::wstring> ids;
+    ULONG bytes = 0;
+    if (CM_Get_Device_ID_List_SizeW(&bytes, L"PCI", CM_GETIDLIST_FILTER_ENUMERATOR) != CR_SUCCESS || bytes < 2) return ids;
+    std::vector<wchar_t> list(bytes);
+    if (CM_Get_Device_ID_ListW(L"PCI", list.data(), bytes, CM_GETIDLIST_FILTER_ENUMERATOR) != CR_SUCCESS) return ids;
+    for (const wchar_t* cursor = list.data(); *cursor; cursor += wcslen(cursor) + 1) {
+        if (wcsstr(cursor, L"VEN_10DE")) ids.emplace_back(cursor);
+    }
+    return ids;
+}
+
+bool read_u32_prop(DEVINST node, const DEVPROPKEY& key, ULONG& value) {
+    DEVPROPTYPE type = 0;
+    ULONG size = sizeof(value);
+    value = 0;
+    return CM_Get_DevNode_PropertyW(node, &key, &type, reinterpret_cast<PBYTE>(&value), &size, 0) == CR_SUCCESS &&
+           type == DEVPROP_TYPE_UINT32 && size == sizeof(value);
+}
+
+std::vector<DevNode> nvidia_nodes() {
+    const DEVPROPKEY bus_key = { {0xA45C254E, 0xDF1C, 0x4EFD, {0x80, 0x20, 0x67, 0xD1, 0x46, 0xA8, 0x50, 0xE0}}, 23 };
+    const DEVPROPKEY addr_key = { {0xA45C254E, 0xDF1C, 0x4EFD, {0x80, 0x20, 0x67, 0xD1, 0x46, 0xA8, 0x50, 0xE0}}, 30 };
+    std::vector<DevNode> nodes;
+    for (const std::wstring& id : pci_ids()) {
+        DEVINST node = 0;
+        std::wstring writable = id;
+        if (CM_Locate_DevNodeW(&node, writable.data(), CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS) continue;
+        ULONG bus = 0;
+        ULONG address = 0;
+        DevNode item;
+        item.instance = id;
+        if (read_u32_prop(node, bus_key, bus) && read_u32_prop(node, addr_key, address)) {
+            item.loc.bus = bus;
+            item.loc.device = (address >> 16) & 0xffffu;
+            item.loc.function = address & 0xffffu;
+            item.loc.ok = true;
+        }
+        nodes.push_back(item);
+    }
+    return nodes;
 }
 
 bool id_list_contains(const wchar_t* filter, const wchar_t* needle) {
@@ -135,17 +311,6 @@ bool id_list_contains(const wchar_t* filter, const wchar_t* needle) {
         if (wcsstr(cursor, needle)) return true;
     }
     return false;
-}
-
-std::wstring first_id(const wchar_t* filter, const wchar_t* needle) {
-    ULONG bytes = 0;
-    if (CM_Get_Device_ID_List_SizeW(&bytes, filter, CM_GETIDLIST_FILTER_ENUMERATOR) != CR_SUCCESS || bytes < 2) return {};
-    std::vector<wchar_t> list(bytes);
-    if (CM_Get_Device_ID_ListW(filter, list.data(), bytes, CM_GETIDLIST_FILTER_ENUMERATOR) != CR_SUCCESS) return {};
-    for (const wchar_t* cursor = list.data(); *cursor; cursor += wcslen(cursor) + 1) {
-        if (wcsstr(cursor, needle)) return cursor;
-    }
-    return {};
 }
 
 bool chain_contains(DEVINST node, const wchar_t* needle) {
@@ -160,17 +325,16 @@ bool chain_contains(DEVINST node, const wchar_t* needle) {
     return false;
 }
 
-void read_route(StockSnapshot& snapshot) {
+void read_route(StockSnapshot& snapshot, const std::wstring& instance) {
     snapshot.usb4_controller = id_list_contains(L"USB4", L"USB4");
     snapshot.usb4_evidence = Evidence::Detected;
-    const std::wstring nvidia = first_id(L"PCI", L"VEN_10DE");
-    if (nvidia.empty()) {
+    if (instance.empty()) {
         snapshot.route_evidence = Evidence::Unknown;
-        snapshot.detail += " The NVIDIA PCI device was not found in the device tree.";
         return;
     }
     DEVINST node = 0;
-    if (CM_Locate_DevNodeW(&node, const_cast<wchar_t*>(nvidia.c_str()), CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS) {
+    std::wstring writable = instance;
+    if (CM_Locate_DevNodeW(&node, writable.data(), CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS) {
         snapshot.route_evidence = Evidence::Unknown;
         return;
     }
@@ -183,36 +347,157 @@ void read_route(StockSnapshot& snapshot) {
     else if (pci_root) snapshot.route = PhysicalRoute::Internal;
     else snapshot.route = PhysicalRoute::Unknown;
 }
+
+int find_gpu(const std::vector<GpuQuery>& gpus, const ExternalGpuId& id) {
+    const bool have_pci = parse_pci(id.pci).ok;
+    const bool have_uuid = compact_hex(id.uuid_hex).size() == 32;
+    if (!have_pci && !have_uuid) return -1;
+    for (int index = 0; index < static_cast<int>(gpus.size()); ++index) {
+        const bool pci = have_pci && pci_equal(gpus[index].pci, id.pci);
+        const bool uuid = have_uuid && uuid_equal(gpus[index].uuid, id.uuid_hex);
+        if (have_pci && have_uuid && pci && uuid) return index;
+        if (have_pci && !have_uuid && pci) return index;
+        if (!have_pci && uuid) return index;
+    }
+    return -1;
+}
+
+std::string narrow_instance(const std::wstring& text) {
+    if (text.empty()) return {};
+    const int chars = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+    std::string out(static_cast<size_t>(chars), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), chars, nullptr, nullptr);
+    return out;
+}
+
+void copy_selected(StockSnapshot& snapshot, const GpuQuery& gpu) {
+    snapshot.name = gpu.name;
+    const PciLoc loc = parse_pci(gpu.pci);
+    snapshot.pci = loc.ok ? canonical_pci(loc) : gpu.pci;
+    snapshot.uuid = compact_hex(gpu.uuid);
+    snapshot.driver_version = gpu.driver;
+    snapshot.gen_current = gpu.gen_current;
+    snapshot.gen_max = gpu.gen_max;
+    snapshot.width_current = gpu.width_current;
+    snapshot.width_max = gpu.width_max;
+    snapshot.bar1_bytes = gpu.bar1_bytes;
+}
+
+void apply_baseline(StockSnapshot& snapshot, const std::string& path) {
+    const std::string identity = snapshot.pci + "_" + snapshot.uuid;
+    LinkBaseline stored;
+    const bool had = !path.empty() && load_link_baseline(path, stored);
+    LinkWatch watch;
+    if (had && stored.identity == identity) watch.restore(stored.gen, stored.width, stored.identity);
+    watch.observe(static_cast<int>(snapshot.gen_current.value), static_cast<int>(snapshot.width_current.value), true, false, identity);
+    snapshot.health = watch.health();
+    snapshot.degraded_since_baseline = watch.health() == LinkHealth::Degraded;
+    snapshot.replaced = had && stored.identity != identity;
+    if (!path.empty() && (!had || snapshot.replaced)) {
+        LinkBaseline fresh;
+        fresh.valid = true;
+        fresh.gen = watch.baseline_gen();
+        fresh.width = watch.baseline_width();
+        fresh.identity = identity;
+        store_link_baseline(path, fresh);
+    }
+}
 }  // namespace
 
-StockSnapshot read_stock_nvidia() {
+LinkReading read_nvidia_link(const std::string& pci) {
+    LinkReading reading;
+    reading.pci = pci;
+    std::string error;
+    const std::string query = capture_nvidia_smi(error);
+    if (query.empty()) {
+        reading.error = error.empty() ? "nvidia-smi did not return a query" : error;
+        return reading;
+    }
+    const std::vector<GpuQuery> gpus = parse_gpus(query);
+    for (const GpuQuery& gpu : gpus) {
+        if (!pci_equal(gpu.pci, pci)) continue;
+        reading.gen_current = gpu.gen_current;
+        reading.gen_max = gpu.gen_max;
+        reading.width_current = gpu.width_current;
+        reading.width_max = gpu.width_max;
+        reading.pci = canonical_pci(parse_pci(gpu.pci));
+        return reading;
+    }
+    reading.error = "the requested PCI address was not in the stock query";
+    return reading;
+}
+
+StockSnapshot read_stock_nvidia(const std::vector<ExternalGpuId>& vulkan, const std::string& baseline_path) {
     StockSnapshot snapshot;
     snapshot.experimental_loaded = false;
+    snapshot.assumed_first = false;
+    snapshot.vulkan_count = static_cast<int>(vulkan.size());
     snapshot.resizable_bar.source = "the stock query does not report a Resizable BAR feature bit";
-    const std::string query = capture_nvidia_smi();
+    std::string error;
+    const std::string query = capture_nvidia_smi(error);
     if (query.empty()) {
-        snapshot.error = "nvidia-smi did not return a query";
+        snapshot.error = error.empty() ? "nvidia-smi did not return a query" : error;
         snapshot.detail = "Stock NVIDIA discovery failed closed. No link or BAR value was invented.";
         return snapshot;
     }
-    apply_query(snapshot, query);
-    if (snapshot.name.empty() || !snapshot.gen_current.known || !snapshot.width_current.known || !snapshot.bar1_bytes.known) {
-        snapshot.error = "nvidia-smi query was missing the GPU, link, or BAR1 field";
-        snapshot.detail = "Incomplete stock query. Missing fields stay unknown.";
+    const std::vector<GpuQuery> gpus = parse_gpus(query);
+    snapshot.adapter_count = static_cast<int>(gpus.size());
+    const std::vector<DevNode> nodes = nvidia_nodes();
+    for (const GpuQuery& gpu : gpus) {
+        StockGpu row;
+        const PciLoc loc = parse_pci(gpu.pci);
+        row.name = gpu.name;
+        row.pci = loc.ok ? canonical_pci(loc) : gpu.pci;
+        row.uuid = compact_hex(gpu.uuid);
+        row.gen_current = gpu.gen_current;
+        row.gen_max = gpu.gen_max;
+        row.width_current = gpu.width_current;
+        row.width_max = gpu.width_max;
+        row.bar1_bytes = gpu.bar1_bytes;
+        for (const ExternalGpuId& id : vulkan) {
+            if ((parse_pci(id.pci).ok && pci_equal(gpu.pci, id.pci)) || uuid_equal(gpu.uuid, id.uuid_hex)) row.vulkan_matched = true;
+        }
+        for (const DevNode& node : nodes) {
+            if (loc.ok && node.loc.ok && loc.bus == node.loc.bus && loc.device == node.loc.device && loc.function == node.loc.function) {
+                row.devnode_matched = true;
+                row.instance_id = narrow_instance(node.instance);
+            }
+        }
+        snapshot.gpus.push_back(row);
+    }
+    if (vulkan.empty()) {
+        snapshot.error = "Vulkan identity was not supplied; the first NVIDIA device was not assumed";
+        snapshot.detail = "Discovery listed the stock devices and selected none.";
         return snapshot;
     }
-    read_route(snapshot);
+    const int selected = find_gpu(gpus, vulkan.front());
+    if (selected < 0) {
+        snapshot.error = "no stock GPU matched the Vulkan PCI address and UUID";
+        snapshot.detail = "A listed NVIDIA device was not substituted for the requested adapter.";
+        return snapshot;
+    }
+    snapshot.selected = selected;
+    copy_selected(snapshot, gpus[static_cast<size_t>(selected)]);
+    snapshot.vulkan_matched = snapshot.gpus[static_cast<size_t>(selected)].vulkan_matched;
+    snapshot.devnode_matched = snapshot.gpus[static_cast<size_t>(selected)].devnode_matched;
+    snapshot.instance_id = snapshot.gpus[static_cast<size_t>(selected)].instance_id;
+    if (!snapshot.vulkan_matched || !snapshot.devnode_matched) {
+        snapshot.error = "the selected GPU did not match both Vulkan and the Windows device tree";
+        snapshot.detail = "PCI, UUID, and device-tree identity stayed separate. No other GPU was substituted.";
+        return snapshot;
+    }
+    std::wstring instance;
+    for (const DevNode& node : nodes) {
+        if (narrow_instance(node.instance) == snapshot.instance_id) instance = node.instance;
+    }
+    read_route(snapshot, instance);
     snapshot.below_maximum = (snapshot.gen_max.known && snapshot.gen_current.value < snapshot.gen_max.value) ||
                              (snapshot.width_max.known && snapshot.width_current.value < snapshot.width_max.value);
-    LinkWatch watch;
-    watch.observe(static_cast<int>(snapshot.gen_current.value), static_cast<int>(snapshot.width_current.value), true, false);
-    snapshot.health = watch.health();
-    snapshot.degraded_since_baseline = false;
-    snapshot.detail = "Stock NVIDIA driver query and the Windows device tree. "
-                      "A current link below its maximum is recorded as detected. "
-                      "This single sample is not a degradation event. "
-                      "Resizable BAR was not reported as its own feature bit. "
-                      "No experimental driver was loaded.";
+    apply_baseline(snapshot, baseline_path);
+    snapshot.detail = "Each NVIDIA GPU was matched by PCI address and UUID to Vulkan and the device tree. "
+                      "The first listed GPU was not assumed. A current link below its maximum is detected. "
+                      "One sample below a stored baseline of the same adapter is degradation. "
+                      "Resizable BAR was not reported as its own feature bit. No experimental driver was loaded.";
     return snapshot;
 }
 
@@ -226,9 +511,20 @@ std::string format_stock_snapshot(const StockSnapshot& snapshot) {
         out << "\n";
     };
     if (!snapshot.error.empty()) out << "error " << snapshot.error << "\n";
-    out << "backend stock-nvidia experimental_loaded " << (snapshot.experimental_loaded ? "yes" : "no") << "\n";
+    out << "backend stock-nvidia experimental_loaded " << (snapshot.experimental_loaded ? "yes" : "no")
+        << " assumed_first " << (snapshot.assumed_first ? "yes" : "no")
+        << " adapters " << snapshot.adapter_count << " vulkan " << snapshot.vulkan_count
+        << " selected " << snapshot.selected << "\n";
+    for (int index = 0; index < static_cast<int>(snapshot.gpus.size()); ++index) {
+        const StockGpu& gpu = snapshot.gpus[static_cast<size_t>(index)];
+        out << "enumerated " << index << " " << gpu.name << " pci " << gpu.pci << " uuid " << gpu.uuid
+            << " vulkan_match " << (gpu.vulkan_matched ? "yes" : "no")
+            << " devnode_match " << (gpu.devnode_matched ? "yes" : "no") << "\n";
+    }
     out << "gpu " << snapshot.name << "\n";
     out << "pci " << snapshot.pci << "\n";
+    out << "uuid " << snapshot.uuid << "\n";
+    out << "instance " << snapshot.instance_id << "\n";
     out << "driver " << snapshot.driver_version << "\n";
     field("pcie_gen_current", snapshot.gen_current);
     field("pcie_gen_max", snapshot.gen_max);
@@ -242,8 +538,28 @@ std::string format_stock_snapshot(const StockSnapshot& snapshot) {
     out << "route " << static_cast<int>(snapshot.route) << " evidence " << evidence_label(snapshot.route_evidence) << "\n";
     out << "below_maximum " << (snapshot.below_maximum ? "yes" : "no")
         << " degraded_since_baseline " << (snapshot.degraded_since_baseline ? "yes" : "no")
+        << " replaced " << (snapshot.replaced ? "yes" : "no")
         << " health " << static_cast<int>(snapshot.health) << "\n";
     out << snapshot.detail << "\n";
+    return out.str();
+}
+
+std::string format_link_phases(const LinkPhaseReport& report) {
+    std::ostringstream out;
+    auto line = [&](const char* name, const LinkReading& reading) {
+        out << name << " gen " << (reading.gen_current.known ? std::to_string(reading.gen_current.value) : "unknown")
+            << " width " << (reading.width_current.known ? std::to_string(reading.width_current.value) : "unknown")
+            << " max_gen " << (reading.gen_max.known ? std::to_string(reading.gen_max.value) : "unknown")
+            << " max_width " << (reading.width_max.known ? std::to_string(reading.width_max.value) : "unknown")
+            << " evidence " << evidence_label(reading.gen_current.evidence);
+        if (!reading.error.empty()) out << " error " << reading.error;
+        out << "\n";
+    };
+    if (!report.error.empty()) out << "phase_error " << report.error << "\n";
+    line("link_idle", report.idle);
+    line("link_load", report.during);
+    line("link_after", report.after);
+    out << report.note << "\n";
     return out.str();
 }
 

@@ -61,6 +61,11 @@ public:
     }
 };
 
+struct SplitSample {
+    double transfer_ms = 0;
+    double end_ms = 0;
+};
+
 class CopySlot {
     // Member order keeps all imported allocations alive through endpoint cleanup.
     SharedTransfer imported;
@@ -118,6 +123,37 @@ public:
             throw runtime_error("Transfer integrity failure at copy " + to_string(sequence));
         return ms;
     }
+    // Transfer time stops when the payload is in device memory. The following
+    // readback is validation time and is not included in transfer_ms.
+    SplitSample split(VkDeviceSize bytes, U sequence) {
+        const VkBufferCopy region{0, 0, bytes};
+        auto cmd = source.begin();
+        vkCmdFillBuffer(cmd, source.local.b, 0, bytes, kTransportPattern ^ sequence);
+        barrier(cmd, false);
+        vkCmdCopyBuffer(cmd, source.local.b, shared ? imported.source() : source.stage.b, 1, &region);
+        barrier(cmd, true);
+        const auto origin = Clock::now();
+        source.submit();
+        source.wait();
+        if (!shared) memcpy(destination.upload.ptr, source.stage.ptr, static_cast<size_t>(bytes));
+        auto payload = destination.begin();
+        if (bytes < capacity) vkCmdFillBuffer(payload, destination.local.b, bytes, capacity - bytes, 0);
+        vkCmdCopyBuffer(payload, shared ? imported.destination() : destination.upload.b, destination.local.b, 1, &region);
+        barrier(payload, false);
+        destination.submit();
+        destination.wait();
+        const double transfer_ms = elapsed(origin);
+        auto check = destination.begin();
+        const VkBufferCopy full{0, 0, capacity};
+        vkCmdCopyBuffer(check, destination.local.b, destination.stage.b, 1, &full);
+        barrier(check, true);
+        destination.submit();
+        destination.wait();
+        if (!copied_words_match(static_cast<const U*>(destination.stage.ptr),
+                                capacity / 4, bytes, kTransportPattern ^ sequence))
+            throw runtime_error("Transfer integrity failure at copy " + to_string(sequence));
+        return {transfer_ms, elapsed(origin)};
+    }
 };
 
 struct CopyTiming {
@@ -125,6 +161,13 @@ struct CopyTiming {
     U peak = 0;
     int samples = 0;
     double median_ms = 0, p95_ms = 0, p99_ms = 0;
+};
+
+struct SplitTiming {
+    bool ok = false;
+    int samples = 0;
+    double transfer_median_ms = 0, transfer_p95_ms = 0, transfer_p99_ms = 0;
+    double end_median_ms = 0, end_p95_ms = 0, end_p99_ms = 0;
 };
 
 class CopyProbe {
@@ -160,6 +203,24 @@ public:
         phase(2, 0);
         const U peak = phase(samples, 2);
         return {true, peak, int(samples), stats.med(), stats.tail(), stats.percentile(.99)};
+    }
+    SplitTiming run_split(VkDeviceSize bytes, U samples) {
+        if (!bytes || bytes > capacity || bytes % 4 || !samples || samples > 10000)
+            throw invalid_argument("invalid transport sample size or count");
+        Stats transfer, end;
+        auto once = [&](U count, U offset) {
+            for (U n = 0; n < count; ++n) {
+                const SplitSample sample = slots[n % limit]->split(bytes, offset + n);
+                if (offset) {
+                    transfer.ms.push_back(sample.transfer_ms);
+                    end.ms.push_back(sample.end_ms);
+                }
+            }
+        };
+        once(2, 0);
+        once(samples, 2);
+        return {true, int(samples), transfer.med(), transfer.tail(), transfer.percentile(.99),
+                end.med(), end.tail(), end.percentile(.99)};
     }
 };
 

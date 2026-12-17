@@ -2,6 +2,8 @@
 #include "present.hpp"
 #include "../runtime/scene.hpp"
 #include "../transport/link.hpp"
+#include "../transport/stock_nvidia.hpp"
+#include <atomic>
 #include <string>
 #include <functional>
 #include <cstdint>
@@ -56,22 +58,31 @@ struct LadderRow {
     bool has_time = false;
     bool same_adapter = true;
     bool peer = false;
+    bool frame_payload = false;
     Evidence evidence = Evidence::Unknown;
     int samples = 0;
     double median_ms = 0;
     double p95_ms = 0;
     double p99_ms = 0;
+    double end_median_ms = 0;
+    double end_p95_ms = 0;
+    double end_p99_ms = 0;
 };
 
 struct LadderReport {
     std::string error;
     bool same_adapter = true;
+    int source_index = 0;
+    int destination_index = 0;
     std::vector<LadderRow> rows;
 };
 
-// Staged copies on one physical adapter. This is not a peer or USB4 measurement.
-LadderReport measure_staged_ladder();
+// Staged copies between the selected adapters. Same index keeps the same-adapter test.
+// This is not a peer or USB4 measurement.
+LadderReport measure_staged_ladder(int source_index = 0, int destination_index = 0);
 std::string format_ladder(const LadderReport& report);
+std::vector<ExternalGpuId> vulkan_gpu_ids();
+void keep_adapter_busy(const ExternalGpuId& id, std::atomic<bool>& run, std::atomic<bool>& ready);
 std::vector<uint32_t> render_primary_frame(uint32_t width, uint32_t height);
 
 struct MatchedPresent {

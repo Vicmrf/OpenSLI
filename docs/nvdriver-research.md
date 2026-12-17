@@ -80,7 +80,7 @@ The bidirectional ladder is 4 KiB, 16 KiB, 64 KiB, 256 KiB, 1 MiB, 4 MiB, 16 MiB
 
 `GpuTests` in the Release CTest run on 17 December 2026 read driver 617.42. The GPU is a GeForce RTX 5090 at `00000000:01:00.0`. The query reported PCIe generation 5 current and 5 maximum, width 2 current and 16 maximum, and a BAR1 total of 34359738368 bytes. The same query does not report a Resizable BAR feature bit, so that bit stays unknown. A USB4 host router is present. The GPU's parents reach the PCI root bus and do not include that router, so the GPU route is internal. The current width is below the maximum. The process took one sample, so this is not a degradation event.
 
-The staged ladder's evidence is hardware-tested for those same-adapter copies. The numbers are in PROGRESS.md. Peer activation was not attempted.
+The staged ladder's evidence is hardware-tested for those same-adapter copies. A later run on 17 December 2026 kept PCIe generation 5 and width 2 at idle, during compute, and after the load. The maximum width stayed 16. Transfer time is now separate from the validation readback. The numbers are in PROGRESS.md. Peer activation was not attempted.
 
 ## Unverified on this machine
 

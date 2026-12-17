@@ -1,4 +1,5 @@
 #include "../net/protocol.hpp"
+#include "../net/seal.hpp"
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -74,28 +75,45 @@ int main() {
         return 1;
     }
     const uint8_t token[] = {0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77};
-    opensli::OrbitJob job{320, 180, 2, 3, 1};
-    auto request = opensli::encode_request(token, sizeof(token), job);
-    send(socket_handle, reinterpret_cast<const char*>(request.data()), static_cast<int>(request.size()), 0);
-    uint8_t header[20];
-    size_t got = 0;
-    while (got < sizeof(header)) {
-        const int n = recv(socket_handle, reinterpret_cast<char*>(header + got), static_cast<int>(sizeof(header) - got), 0);
-        if (n <= 0) {
-            std::cerr << "response header failed\n" << output;
-            TerminateProcess(process.hProcess, 1);
-            return 1;
+    const auto key = opensli::token_key(token, sizeof(token));
+    auto exchange_on = [&](SOCKET client, const opensli::OrbitJob& job, uint64_t counter, opensli::WorkerResponse& reply) {
+        auto plain = opensli::encode_request(token, sizeof(token), job);
+        auto sealed = opensli::seal_buffer(key.data(), key.size(), plain.data(), plain.size(), counter, 0);
+        size_t sent = 0;
+        while (sent < sealed.size()) {
+            const int n = send(client, reinterpret_cast<const char*>(sealed.data() + sent), static_cast<int>(sealed.size() - sent), 0);
+            if (n <= 0) return false;
+            sent += static_cast<size_t>(n);
         }
-        got += static_cast<size_t>(n);
-    }
-    const uint32_t nbytes = header[16] | (header[17] << 8) | (header[18] << 16) | (header[19] << 24);
-    std::vector<uint8_t> message(sizeof(header) + nbytes);
-    std::memcpy(message.data(), header, sizeof(header));
-    got = 0;
-    while (got < nbytes) {
-        const int n = recv(socket_handle, reinterpret_cast<char*>(message.data() + sizeof(header) + got), static_cast<int>(nbytes - got), 0);
-        if (n <= 0) break;
-        got += static_cast<size_t>(n);
+        uint8_t header[24];
+        size_t got = 0;
+        while (got < sizeof(header)) {
+            const int n = recv(client, reinterpret_cast<char*>(header + got), static_cast<int>(sizeof(header) - got), 0);
+            if (n <= 0) return false;
+            got += static_cast<size_t>(n);
+        }
+        const uint32_t nbytes = header[20] | (header[21] << 8) | (header[22] << 16) | (header[23] << 24);
+        if (nbytes == 0 || nbytes > opensli::kMaxPayload) return false;
+        std::vector<uint8_t> message(24u + nbytes + 16u);
+        std::memcpy(message.data(), header, 24);
+        got = 0;
+        while (got < nbytes + 16u) {
+            const int n = recv(client, reinterpret_cast<char*>(message.data() + 24 + got), static_cast<int>(nbytes + 16u - got), 0);
+            if (n <= 0) return false;
+            got += static_cast<size_t>(n);
+        }
+        std::vector<uint8_t> opened;
+        uint64_t response_counter = 0;
+        if (!opensli::open_buffer(key.data(), key.size(), message.data(), message.size(), 1, response_counter, opened)) return false;
+        reply = opensli::decode_response(opened.data(), opened.size());
+        return true;
+    };
+    opensli::OrbitJob job{320, 180, 2, 3, 1};
+    opensli::WorkerResponse response;
+    if (!exchange_on(socket_handle, job, 3, response)) {
+        std::cerr << "sealed response failed\n" << output;
+        TerminateProcess(process.hProcess, 1);
+        return 1;
     }
     closesocket(socket_handle);
     WaitForSingleObject(process.hProcess, 20000);
@@ -104,7 +122,6 @@ int main() {
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
     CloseHandle(read_pipe);
-    opensli::WorkerResponse response = opensli::decode_response(message.data(), sizeof(header) + got);
     const size_t expect = 320ull * 180ull * 4ull * 2ull / 20ull;
     bool nonzero = false;
     for (uint8_t byte : response.payload) nonzero = nonzero || byte != 0;
@@ -190,31 +207,21 @@ int main() {
         }
         opensli::OrbitJob again = job;
         again.tick = tick;
-        auto bytes = opensli::encode_request(token, sizeof(token), again);
-        send(client, reinterpret_cast<const char*>(bytes.data()), static_cast<int>(bytes.size()), 0);
-        uint8_t head[20];
-        size_t have = 0;
-        while (have < sizeof(head)) {
-            const int n = recv(client, reinterpret_cast<char*>(head + have), static_cast<int>(sizeof(head) - have), 0);
-            if (n <= 0) {
-                closesocket(client);
-                return false;
-            }
-            have += static_cast<size_t>(n);
-        }
-        const uint32_t size = head[16] | (head[17] << 8) | (head[18] << 16) | (head[19] << 24);
-        std::vector<uint8_t> body(sizeof(head) + size);
-        std::memcpy(body.data(), head, sizeof(head));
-        have = 0;
-        while (have < size) {
-            const int n = recv(client, reinterpret_cast<char*>(body.data() + sizeof(head) + have), static_cast<int>(size - have), 0);
-            if (n <= 0) break;
-            have += static_cast<size_t>(n);
-        }
+        const bool ok = exchange_on(client, again, tick, reply);
         closesocket(client);
-        reply = opensli::decode_response(body.data(), sizeof(head) + have);
-        return true;
+        return ok;
     };
+    SOCKET dropped = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in drop_endpoint = address;
+    drop_endpoint.sin_port = htons(static_cast<u_short>(replay_port));
+    if (connect(dropped, reinterpret_cast<sockaddr*>(&drop_endpoint), sizeof(drop_endpoint)) != 0) {
+        std::cerr << "drop connect failed\n";
+        TerminateProcess(replay_process.hProcess, 1);
+        return 1;
+    }
+    const char partial[4] = {1, 2, 3, 4};
+    send(dropped, partial, 4, 0);
+    closesocket(dropped);
     opensli::WorkerResponse first_live;
     opensli::WorkerResponse repeated;
     const bool live_ok = exchange(3, first_live) && exchange(3, repeated);

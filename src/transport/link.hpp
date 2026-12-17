@@ -1,5 +1,8 @@
 #pragma once
 #include <cstdint>
+#include <fstream>
+#include <sstream>
+#include <string>
 
 namespace opensli {
 
@@ -314,7 +317,26 @@ inline LadderResult evaluate_transfer(uint64_t bytes, bool a_to_b, bool claimed_
 
 class LinkWatch {
 public:
-    void observe(int gen, int width, bool present, bool surprise_removal) {
+    void observe(int gen, int width, bool present, bool surprise_removal, const std::string& identity = {}) {
+        if (!identity.empty()) {
+            if (!identity_.empty() && identity != identity_) {
+                replaced_ = true;
+                identity_ = identity;
+                if (!present || surprise_removal) {
+                    health_ = LinkHealth::Disconnected;
+                    return;
+                }
+                if (gen <= 0 || width <= 0) {
+                    health_ = LinkHealth::Unknown;
+                    return;
+                }
+                baseline_gen_ = gen;
+                baseline_width_ = width;
+                health_ = LinkHealth::Stable;
+                return;
+            }
+            identity_ = identity;
+        }
         if (!present || surprise_removal) {
             health_ = LinkHealth::Disconnected;
             return;
@@ -333,13 +355,54 @@ public:
         else health_ = LinkHealth::Stable;
     }
 
+    void restore(int gen, int width, const std::string& identity) {
+        if (gen <= 0 || width <= 0) return;
+        baseline_gen_ = gen;
+        baseline_width_ = width;
+        identity_ = identity;
+    }
+
     LinkHealth health() const { return health_; }
+    bool replaced() const { return replaced_; }
+    int baseline_gen() const { return baseline_gen_; }
+    int baseline_width() const { return baseline_width_; }
+    const std::string& identity() const { return identity_; }
 
 private:
     int baseline_gen_ = 0;
     int baseline_width_ = 0;
+    bool replaced_ = false;
+    std::string identity_;
     LinkHealth health_ = LinkHealth::Unknown;
 };
+
+struct LinkBaseline {
+    bool valid = false;
+    int gen = 0;
+    int width = 0;
+    std::string identity;
+};
+
+inline bool store_link_baseline(const std::string& path, const LinkBaseline& baseline) {
+    if (path.empty() || !baseline.valid || baseline.identity.empty() || baseline.identity.find(' ') != std::string::npos ||
+        baseline.identity.find('\n') != std::string::npos) return false;
+    std::ofstream out(path, std::ios::trunc);
+    if (!out) return false;
+    out << baseline.gen << ' ' << baseline.width << ' ' << baseline.identity << '\n';
+    return static_cast<bool>(out);
+}
+
+inline bool load_link_baseline(const std::string& path, LinkBaseline& baseline) {
+    baseline = {};
+    std::ifstream in(path);
+    if (!in) return false;
+    std::string line;
+    if (!std::getline(in, line)) return false;
+    std::istringstream parsed(line);
+    if (!(parsed >> baseline.gen >> baseline.width >> baseline.identity)) return false;
+    baseline.valid = baseline.gen > 0 && baseline.width > 0 && !baseline.identity.empty();
+    return baseline.valid;
+}
 
 struct InflightCopy {
     bool busy = false;
@@ -370,6 +433,15 @@ inline bool recover_disconnect(int previous_devices, int current_devices, Inflig
         return true;
     }
     return false;
+}
+
+// Same device count, different adapter identity. An empty identity is not a replacement.
+inline bool recover_replacement(const std::string& previous_id, const std::string& current_id,
+                                int previous_devices, int current_devices, InflightCopy& copy) {
+    if (previous_devices < 0 || current_devices < 0 || previous_devices != current_devices) return false;
+    if (previous_id.empty() || current_id.empty() || previous_id == current_id) return false;
+    copy.on_adapter_loss();
+    return true;
 }
 
 inline bool peer_qualified(const RouteFacts& facts) {

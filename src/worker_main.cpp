@@ -1,5 +1,6 @@
 #include "bench.hpp"
 #include "net/protocol.hpp"
+#include "net/seal.hpp"
 #include "net/session.hpp"
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -27,13 +28,20 @@ std::vector<uint8_t> parse_hex(const std::string& text) {
     return out;
 }
 
-void read_exact(SOCKET socket, uint8_t* dst, size_t n) {
+bool read_exact(SOCKET socket, uint8_t* dst, size_t n) {
     size_t got = 0;
     while (got < n) {
         const int read = recv(socket, reinterpret_cast<char*>(dst + got), static_cast<int>(n - got), 0);
-        if (read <= 0) throw std::runtime_error("worker connection closed");
+        if (read <= 0) return false;
         got += static_cast<size_t>(read);
     }
+    return true;
+}
+
+void arm_deadline(SOCKET socket) {
+    const DWORD timeout = opensli::kSocketDeadlineMs;
+    setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+    setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
 }
 }  // namespace
 
@@ -49,7 +57,7 @@ int main(int argc, char** argv) {
             else if (arg == "--token" && i + 1 < argc) token_hex = argv[++i];
             else throw std::runtime_error("usage: opensli-worker --token HEX [--once]");
         }
-        if (lan) throw std::runtime_error("non-loopback requires authenticated encryption");
+        if (lan) throw std::runtime_error("non-loopback requires authenticated encryption and stays disabled until that path is verified");
         const std::vector<uint8_t> token = parse_hex(token_hex);
         Instance instance;
         auto adapters = enumerate(instance.i);
@@ -74,26 +82,42 @@ int main(int argc, char** argv) {
         int bound_size = sizeof(bound);
         getsockname(listen_socket, reinterpret_cast<sockaddr*>(&bound), &bound_size);
         if (bound.sin_addr.s_addr != htonl(INADDR_LOOPBACK))
-            throw std::runtime_error("non-loopback requires authenticated encryption");
+            throw std::runtime_error("non-loopback requires authenticated encryption and stays disabled until that path is verified");
         std::cout << "listening 127.0.0.1 " << ntohs(bound.sin_port) << std::endl;
         opensli::WorkerSession session(30000);
         const auto started = std::chrono::steady_clock::now();
         do {
             SOCKET client = accept(listen_socket, nullptr, nullptr);
             if (client == INVALID_SOCKET) throw std::runtime_error("accept failed");
-            uint8_t header[16];
-            read_exact(client, header, sizeof(header));
-            const uint32_t token_len = header[12] | (header[13] << 8) | (header[14] << 16) | (header[15] << 24);
-            if (token_len > 128) {
-                auto reply = opensli::encode_response(opensli::WorkerStatus::Auth, nullptr, 0);
-                send(client, reinterpret_cast<const char*>(reply.data()), static_cast<int>(reply.size()), 0);
+            arm_deadline(client);
+            const auto key = opensli::token_key(token.data(), token.size());
+            uint8_t header[24];
+            if (!read_exact(client, header, sizeof(header))) {
+                session.drop_connection();
                 closesocket(client);
                 continue;
             }
-            std::vector<uint8_t> message(16 + token_len + 20);
-            std::memcpy(message.data(), header, 16);
-            read_exact(client, message.data() + 16, token_len + 20);
-            opensli::DecodedRequest request = opensli::decode_request(message.data(), message.size(), token.data(), token.size());
+            const uint32_t nbytes = header[20] | (header[21] << 8) | (header[22] << 16) | (header[23] << 24);
+            if (std::memcmp(header, opensli::kSealMagic, 8) != 0 || nbytes == 0 || nbytes > opensli::kMaxPayload) {
+                session.drop_connection();
+                closesocket(client);
+                continue;
+            }
+            std::vector<uint8_t> sealed(24u + nbytes + 16u);
+            std::memcpy(sealed.data(), header, 24);
+            if (!read_exact(client, sealed.data() + 24, nbytes + 16u)) {
+                session.drop_connection();
+                closesocket(client);
+                continue;
+            }
+            std::vector<uint8_t> plain;
+            uint64_t counter = 0;
+            opensli::DecodedRequest request;
+            if (!opensli::open_buffer(key.data(), key.size(), sealed.data(), sealed.size(), 0, counter, plain)) {
+                request.status = opensli::WorkerStatus::Auth;
+            } else {
+                request = opensli::decode_request(plain.data(), plain.size(), token.data(), token.size());
+            }
             std::vector<uint8_t> payload;
             opensli::WorkerStatus status = request.status;
             if (request.ok()) {
@@ -117,10 +141,14 @@ int main(int argc, char** argv) {
                 }
             }
             auto reply = opensli::encode_response(status, payload.empty() ? nullptr : payload.data(), static_cast<uint32_t>(payload.size()));
+            auto sealed_reply = opensli::seal_buffer(key.data(), key.size(), reply.data(), reply.size(), counter, 1);
             size_t sent = 0;
-            while (sent < reply.size()) {
-                const int n = send(client, reinterpret_cast<const char*>(reply.data() + sent), static_cast<int>(reply.size() - sent), 0);
-                if (n <= 0) break;
+            while (sent < sealed_reply.size()) {
+                const int n = send(client, reinterpret_cast<const char*>(sealed_reply.data() + sent), static_cast<int>(sealed_reply.size() - sent), 0);
+                if (n <= 0) {
+                    session.drop_connection();
+                    break;
+                }
                 sent += static_cast<size_t>(n);
             }
             closesocket(client);

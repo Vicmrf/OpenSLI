@@ -21,7 +21,8 @@ std::wstring widen(const std::string& text) {
 }
 }  // namespace
 
-ProcessResult run_bounded(const std::wstring& executable, const std::wstring& command, double budget_ms, size_t max_output) {
+ProcessResult run_bounded(const std::wstring& executable, const std::wstring& command, double budget_ms, size_t max_output,
+                           const std::atomic<bool>* cancel) {
     ProcessResult result;
     if (executable.empty() || budget_ms <= 0 || max_output == 0 || max_output > 1024 * 1024) {
         result.error = "invalid process request";
@@ -69,6 +70,12 @@ ProcessResult run_bounded(const std::wstring& executable, const std::wstring& co
             }
         }
         if (wait == WAIT_OBJECT_0) break;
+        if (cancel && cancel->load()) {
+            TerminateProcess(process.hProcess, 1);
+            result.cancelled = true;
+            WaitForSingleObject(process.hProcess, 2000);
+            break;
+        }
         if (std::chrono::steady_clock::now() >= deadline || output.size() >= max_output) {
             TerminateProcess(process.hProcess, 1);
             result.timed_out = true;

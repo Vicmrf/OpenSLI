@@ -4,7 +4,7 @@ Work on `develop/presentation-runtime` in [PR #1](https://github.com/Vicmrf/Open
 
 ## Current task for Cursor
 
-**Keep processed-output identity, the 5% admission rule, loopback-only workers, and depth-ramp rejection.** Next software work is authenticated encryption for a non-loopback worker. Leave HDR, VRR, fullscreen, borderless, and monitor loss fail-closed. Helper post, peer DMA, discovery, and a second display stay blocked. Do not submit a ComfyUI workflow or tag v1.0.
+**Keep the stock NVIDIA backend, the same-adapter ladder, and loopback-only sealed workers.** Next software work is the heterogeneous scheduler and residency model. Leave HDR, VRR, fullscreen, borderless, and monitor loss fail-closed. Helper post, peer DMA, and a second display stay blocked until a second physical GPU is present. Do not submit a ComfyUI workflow or tag v1.0.
 
 ## Milestones and acceptance criteria
 

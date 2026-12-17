@@ -1,5 +1,6 @@
 #include "../engine/passes.hpp"
 #include "../net/protocol.hpp"
+#include "../runtime/cli.hpp"
 #include "../runtime/frame_gate.hpp"
 #include "../runtime/scene.hpp"
 #include "../runtime/compat.hpp"
@@ -16,12 +17,14 @@
 #include "../transport/select.hpp"
 #include "../service/process.hpp"
 #ifdef _WIN32
+#include "../net/seal.hpp"
 #include "../manage/http.hpp"
 #include "../service/process.hpp"
 #endif
 #include "../../include/opensli.h"
 #include "../../include/opensli_backend.h"
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -258,6 +261,18 @@ void test_protocol() {
     claimed[19] = static_cast<uint8_t>(huge >> 24);
     expect(decode_response(claimed.data(), claimed.size()).status == WorkerStatus::TooLarge, "bounded payload");
     expect(!tokens_equal(token, token, 0), "empty token");
+#ifdef _WIN32
+    const auto key = token_key(token, sizeof(token));
+    const uint8_t body[] = {'o', 'k'};
+    auto sealed = seal_buffer(key.data(), key.size(), body, sizeof(body), 7, 0);
+    std::vector<uint8_t> opened;
+    uint64_t counter = 0;
+    expect(open_buffer(key.data(), key.size(), sealed.data(), sealed.size(), 0, counter, opened) && counter == 7 &&
+               opened.size() == 2 && opened[0] == 'o',
+           "sealed payload round-trips");
+    sealed.back() ^= 1;
+    expect(!open_buffer(key.data(), key.size(), sealed.data(), sealed.size(), 0, counter, opened), "a tampered seal is rejected");
+#endif
 }
 
 void test_sdk() {
@@ -322,6 +337,9 @@ void test_process_bridge() {
     expect(echoed.ran && !echoed.timed_out && echoed.output.find("opensli-bridge") != std::string::npos, "bounded process");
     ProcessResult timed = run_bounded(L"C:\\Windows\\System32\\cmd.exe", L"cmd.exe /c ping -n 5 127.0.0.1", 200, 4096);
     expect(timed.ran && timed.timed_out, "process budget cancels the child");
+    std::atomic<bool> cancel{true};
+    ProcessResult stopped = run_bounded(L"C:\\Windows\\System32\\cmd.exe", L"cmd.exe /c ping -n 30 127.0.0.1", 5000, 4096, &cancel);
+    expect(stopped.ran && stopped.cancelled && !stopped.timed_out, "an explicit cancel stops the child");
     ProcessResult remote = probe_comfy("http://example.com/prompt", 200);
     expect(remote.error.find("127.0.0.1") != std::string::npos, "comfy stays on loopback");
     LoopbackServer server("{\"status\":\"ok\"}", "<p>ok</p>");
@@ -667,6 +685,18 @@ void test_scene_and_profile() {
         expect(!stuck.order_ok && stuck.duplicates == 19 && stuck.hz == hz, "frozen processed output fails order");
         expect(live.order_ok && live.accepted == 20 && live.duplicates == 0 && live.hz == hz, "distinct processed output stays in order");
     }
+    std::vector<uint32_t> flat(4, 0xff202020u);
+    const auto sharpened = expected_sharpen_rgb(flat, 2, 2);
+    expect(rgb_matches_reference(sharpened, flat), "a flat image is unchanged by sharpen");
+    auto tagged_rgb = sharpened;
+    for (auto& pixel : tagged_rgb) pixel |= 3u << 24;
+    expect(rgb_matches_reference(tagged_rgb, sharpened), "the RGB check ignores the shader tag");
+    tagged_rgb[0] ^= 0x1u;
+    expect(!rgb_matches_reference(tagged_rgb, sharpened), "changed RGB fails independently of the tag");
+    const auto rejected = accept_processed_present(false, true);
+    const auto accepted = accept_processed_present(true, true);
+    expect(!rejected.present_processed && !rejected.count_success && accepted.present_processed && accepted.count_success,
+           "rejected RGB is native and is not a processed success");
 }
 
 void test_display_compat() {
@@ -750,6 +780,10 @@ void test_workload_and_session() {
     timed.recover_timeout();
     expect(timed.accept(1, 0, 31) == SessionFault::Replay, "recovery does not revive a spent nonce");
     expect(timed.accept(2, 0, 31) == SessionFault::Ok && timed.inflight() == 0, "a later nonce proceeds after timeout recovery");
+    timed.set_inflight(1);
+    timed.drop_connection();
+    expect(timed.inflight() == 0 && timed.accept(2, timed.epoch(), 32) == SessionFault::Replay, "a dropped socket does not spend a new nonce");
+    expect(timed.accept(3, timed.epoch(), 32) == SessionFault::Ok, "the next nonce proceeds after the drop");
     expect(!offload_has_advantage(10, 10) && !offload_has_advantage(10, 10.4) && offload_has_advantage(10, 10.5),
            "offload needs a measured 5 percent advantage");
     expect(!offload_has_advantage(0, 10), "missing remote time stays local");
@@ -777,6 +811,7 @@ void test_transport_choice() {
     expect(choose_transport(offer).path == TransportPath::SharedHost, "shared host when peer is the same device");
     TransportOffer none;
     expect(choose_transport(none).path == TransportPath::Unavailable, "fail closed");
+    expect(command_exit_code(true) == 0 && command_exit_code(false) == 2, "a finished command exits 0 and no command exits 2");
     expect(opensli_backend_abi() == OPENSLI_BACKEND_ABI, "backend sdk abi is versioned");
     expect(std::string(opensli_evidence_name(OPENSLI_EVIDENCE_SIMULATED)) == "simulated" &&
                std::string(opensli_evidence_name(OPENSLI_EVIDENCE_DETECTED)) == "detected" &&
@@ -925,6 +960,29 @@ void test_link_regressions() {
     copy.begin();
     copy.on_adapter_loss();
     expect(copy.failed && !copy.busy, "an in-flight copy fails on disconnect");
+    LinkBaseline saved;
+    saved.valid = true;
+    saved.gen = 5;
+    saved.width = 16;
+    saved.identity = "0000:01:00.0_abc";
+    expect(store_link_baseline("link-baseline-cpu.txt", saved), "baseline stores");
+    LinkBaseline loaded;
+    expect(load_link_baseline("link-baseline-cpu.txt", loaded) && loaded.identity == saved.identity && loaded.width == 16, "baseline reloads");
+    std::remove("link-baseline-cpu.txt");
+    LinkWatch persisted;
+    persisted.restore(loaded.gen, loaded.width, loaded.identity);
+    persisted.observe(5, 2, true, false, loaded.identity);
+    expect(persisted.health() == LinkHealth::Degraded, "a later narrower sample of the same adapter is degradation");
+    persisted.observe(5, 16, true, false, "0000:02:00.0_def");
+    expect(persisted.replaced() && persisted.health() == LinkHealth::Stable, "a different adapter replaces the baseline");
+    InflightCopy replaced;
+    replaced.begin();
+    expect(recover_replacement(saved.identity, "0000:02:00.0_def", 1, 1, replaced) && replaced.failed,
+           "replacement fails an in-flight copy without a device-count change");
+    InflightCopy same_adapter;
+    same_adapter.begin();
+    expect(!recover_replacement(saved.identity, saved.identity, 1, 1, same_adapter) && same_adapter.busy && !same_adapter.failed,
+           "the same identity is not a replacement");
     facts.link = LinkHealth::Disconnected;
     expect(decide_route(facts).path == TransportPath::Unavailable && decide_route(facts).why == FallbackReason::AdapterDisconnected,
            "a disconnected adapter does not invent a staged success");
