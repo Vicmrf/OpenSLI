@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Measure each primary sharpen through its own presentation fence and compare full cycles with native upload on the same Vulkan device. Add a separate 8.33 ms budget trial and label the scripted check.
+- Include upload, acquire and fence waits in the scripted deadline accounting. Report late submissions separately from predicted misses.
+
 - Keep one Vulkan swapchain open for deadline scheduling. Show the native frame while calibrating or when a deadline would be missed, and count queued, completed and missed work separately.
 - Time native present, primary post and the present of that post output on the same 320x180 source. Helper post stays off until a second physical GPU is measured.
 

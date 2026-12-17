@@ -2,6 +2,7 @@
 #include "../transport/copies.hpp"
 #include "../transport/probe.hpp"
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <sstream>
 
@@ -208,34 +209,125 @@ std::string format_transport_report(const TransportReport& report) {
     return out.str();
 }
 
-PrimaryPost repeat_primary_post(const std::vector<uint32_t>& source, uint32_t width, uint32_t height, int frames) {
-    if (frames < 1 || frames > 60 || !width || !height || source.size() != static_cast<size_t>(width) * height) {
-        throw std::runtime_error("bad matched present");
+namespace {
+using Clock = std::chrono::steady_clock;
+double elapsed_ms(Clock::time_point begin, Clock::time_point end) {
+    return std::chrono::duration<double, std::milli>(end - begin).count();
+}
+
+double median_of(std::vector<double> values) {
+    if (values.empty()) return 0;
+    std::sort(values.begin(), values.end());
+    const double index = 0.5 * static_cast<double>(values.size() - 1);
+    const size_t lo = static_cast<size_t>(std::floor(index));
+    const size_t hi = static_cast<size_t>(std::ceil(index));
+    return values[lo] + (values[hi] - values[lo]) * (index - static_cast<double>(lo));
+}
+
+double rank_stat(std::vector<double> values, double fraction) {
+    if (values.empty()) return 0;
+    std::sort(values.begin(), values.end());
+    const auto index = static_cast<size_t>(std::ceil(fraction * static_cast<double>(values.size()))) - 1;
+    return values[index];
+}
+
+struct Series {
+    std::vector<double> samples, intervals;
+    Clock::time_point previous{};
+    void add(double ms, Clock::time_point end) {
+        if (!samples.empty()) intervals.push_back(elapsed_ms(previous, end));
+        samples.push_back(ms);
+        previous = end;
     }
+};
+}  // namespace
+
+PresentPath summarize_times(const std::vector<double>& samples, const std::vector<double>& intervals) {
+    return {static_cast<int>(samples.size()), median_of(samples), rank_stat(samples, 0.95),
+            rank_stat(samples, 0.99), median_of(intervals), rank_stat(intervals, 0.95),
+            rank_stat(intervals, 0.99)};
+}
+
+MatchedPresent measure_cycles(const Pixels& source, uint32_t width, uint32_t height,
+                              int frames, double budget_ms, const PresentImage& present) {
+    if (frames < 20 || frames > 60 || !width || !height || source.size() != static_cast<size_t>(width) * height ||
+        !std::isfinite(budget_ms) || budget_ms < 0 || !present) throw std::runtime_error("bad matched present");
     Instance instance;
     auto adapters = enumerate(instance.i);
     if (adapters.empty()) throw std::runtime_error("no Vulkan device");
-    PrimaryPost result;
-    result.adapters = static_cast<int>(adapters.size());
-    const Pixels code = load_spirv("post.spv");
+    MatchedPresent report;
+    report.adapters = static_cast<int>(adapters.size());
+    report.budget_ms = budget_ms;
+    AdapterId id{};
+    std::copy_n(adapters[0].id.deviceUUID, id.size(), id.begin());
+    if (id == AdapterId{}) throw std::runtime_error("missing post adapter UUID");
     Device device(adapters[0], width, height, 1);
     device.historyBytes = 8ull * width * height;
-    device.init(code);
-    std::chrono::steady_clock::time_point previous{};
-    for (int i = 0; i < frames; ++i) {
-        const auto began = std::chrono::steady_clock::now();
+    device.init(load_spirv("post.spv"));
+    auto sharpen = [&] {
         device.post(source, 1, 1, 0, true, {});
-        result.pixels = device.collect();
-        const auto ended = std::chrono::steady_clock::now();
-        result.samples.push_back(std::chrono::duration<double, std::milli>(ended - began).count());
-        if (i) result.intervals.push_back(std::chrono::duration<double, std::milli>(ended - previous).count());
-        previous = ended;
-        for (auto& pixel : result.pixels) {
+        report.primary_frame = device.collect();
+        for (auto& pixel : report.primary_frame) {
             if ((pixel >> 24) != 1u) throw std::runtime_error("Post identity error");
             pixel |= 0xff000000u;
         }
+    };
+
+    // Warm both paths outside the measured series.
+    present(source, id);
+    sharpen();
+    present(report.primary_frame, id);
+    Series native, native_call, primary, primary_call, post;
+    Scheduler scheduler(2, 1.0);
+    for (int i = 0; i < frames; ++i) {
+        const auto start = Clock::now();
+        const double call = present(source, id);
+        const auto end = Clock::now();
+        native.add(elapsed_ms(start, end), end);
+        native_call.add(call, end);
     }
-    return result;
+    for (int i = 0; i < frames; ++i) {
+        const auto start = Clock::now();
+        sharpen();
+        const auto ready = Clock::now();
+        const double call = present(report.primary_frame, id);
+        const auto end = Clock::now();
+        primary.add(elapsed_ms(start, end), end);
+        primary_call.add(call, end);
+        post.add(elapsed_ms(start, ready), ready);
+        scheduler.observe(0, elapsed_ms(start, ready), elapsed_ms(ready, end));
+    }
+
+    // Separate fixed-budget trial. Only complete post cycles can train the
+    // estimator. Fast native fallbacks must never make post look cheaper.
+    for (int i = 0; i < frames; ++i) {
+        const auto start = Clock::now();
+        const Frame ticket{i, budget_ms, scheduler.epoch()};
+        const bool admitted = scheduler.admit(ticket, 0);
+        if (admitted) sharpen();
+        const auto ready = Clock::now();
+        const double spent = elapsed_ms(start, ready);
+        const bool use_post = admitted && spent + scheduler.path_p95(2) <= budget_ms;
+        present(use_post ? report.primary_frame : source, id);
+        const auto end = Clock::now();
+        const double elapsed = elapsed_ms(start, end);
+        if (admitted) scheduler.complete(ticket, elapsed);
+        if (use_post) {
+            scheduler.observe(0, spent, elapsed_ms(ready, end));
+            if (elapsed <= budget_ms) ++report.processed_on_time;
+            else ++report.processed_late;
+        } else {
+            if (admitted) ++report.fallback_after_post;
+            else ++report.predicted_fallback;
+            if (elapsed > budget_ms) ++report.native_late;
+        }
+    }
+    report.native_total = summarize_times(native.samples, native.intervals);
+    report.primary_total = summarize_times(primary.samples, primary.intervals);
+    report.native_present = summarize_times(native_call.samples, native_call.intervals);
+    report.primary_present = summarize_times(primary_call.samples, primary_call.intervals);
+    report.primary_post = summarize_times(post.samples, post.intervals);
+    return report;
 }
 
 }  // namespace opensli

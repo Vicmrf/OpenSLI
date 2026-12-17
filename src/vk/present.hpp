@@ -2,13 +2,17 @@
 #include "../runtime/frame_gate.hpp"
 #include "../runtime/present_loop.hpp"
 #include <cstdint>
+#include <array>
 #include <cstddef>
 #include <vector>
 #include <string>
 
 namespace opensli {
 
+using AdapterId = std::array<uint8_t, 16>;
+
 struct PresentStats {
+    AdapterId adapter_id{};
     int frames = 0;
     bool presented = false;
     bool hdr_available = false;
@@ -84,6 +88,7 @@ struct PaceReport {
     int queued = 0;
     int completed = 0;
     int missed = 0;
+    int late_after_submit = 0;
     int calibrating = 0;
     int native_fallback = 0;
     int bypassed = 0;
@@ -112,10 +117,6 @@ struct PresentPath {
     double interval_p95_ms = 0;
     double interval_p99_ms = 0;
 };
-
-// Times repeated presents of one image. Intervals cover upload, submit, present return and the fence wait.
-PresentPath present_repeated(PersistentSwapchain& swap, const std::vector<uint32_t>& pixels, int frames);
-PresentPath summarize_times(std::vector<double> samples, std::vector<double> intervals);
 
 // Deadline policy on one swapchain. A rejected generated frame is shown as the native image.
 // HDR, a short buffer, a bad crop and a stale id do not present. A crop extent recreates the swapchain.

@@ -107,14 +107,19 @@ int main() {
         if (matched.helper_post || matched.adapters < 1 || matched.native_present.frames != 30 ||
             matched.primary_post.frames != 30 || matched.primary_present.frames != 30 ||
             matched.native_present.median_ms <= 0 || matched.primary_post.median_ms <= 0 ||
-            matched.primary_present.median_ms <= 0) {
+            matched.primary_present.median_ms <= 0 || matched.native_total.frames != 30 ||
+            matched.primary_total.frames != 30 || matched.native_total.median_ms < matched.native_present.median_ms ||
+            matched.primary_total.median_ms < matched.primary_post.median_ms ||
+            matched.primary_total.median_ms < matched.primary_present.median_ms ||
+            matched.processed_on_time + matched.processed_late + matched.predicted_fallback + matched.fallback_after_post != 30 ||
+            matched.native_late > matched.predicted_fallback + matched.fallback_after_post) {
             ++failures;
         }
         const opensli::PaceReport pace = opensli::demonstrate_live_schedule(pixels, &matched.primary_frame);
         std::cout << opensli::format_pace(pace);
-        if (pace.bypassed < 4 || pace.calibrating < 21 || pace.missed < 1 || pace.queued < 1 ||
-            pace.completed < 1 || pace.native_fallback < 22 || pace.processed_presents < 1 ||
-            pace.swapchains < 2 || pace.presented != pace.native_fallback + pace.queued) {
+        if (pace.bypassed != 4 || pace.calibrating != 21 || pace.missed != 1 || pace.queued != 1 ||
+            pace.completed != 1 || pace.native_fallback != 22 || pace.processed_presents != 1 ||
+            pace.swapchains != 2 || pace.late_after_submit != 0 || pace.presented != pace.native_fallback + pace.queued) {
             ++failures;
         }
     } catch (const std::exception& ex) {

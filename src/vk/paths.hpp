@@ -1,6 +1,7 @@
 #pragma once
 #include "present.hpp"
 #include <string>
+#include <functional>
 #include <cstdint>
 #include <vector>
 
@@ -48,10 +49,18 @@ std::string format_transport_report(const TransportReport& report);
 std::vector<uint32_t> render_primary_frame(uint32_t width, uint32_t height);
 
 struct MatchedPresent {
+    PresentPath native_total;
+    PresentPath primary_total;
     PresentPath native_present;
     PresentPath primary_post;
     PresentPath primary_present;
     int adapters = 0;
+    int predicted_fallback = 0;
+    int fallback_after_post = 0;
+    int processed_on_time = 0;
+    int processed_late = 0;
+    int native_late = 0;
+    double budget_ms = 0;
     bool helper_post = false;
     std::string helper_detail;
     std::string color;
@@ -60,19 +69,17 @@ struct MatchedPresent {
     std::vector<uint32_t> primary_frame;
 };
 
-// Same source, same extent, same frame count. Primary post is post.comp on this adapter
+PresentPath summarize_times(const std::vector<double>& samples, const std::vector<double>& intervals);
+
+// Same source and extent, 20 to 60 frames for estimator calibration. Primary post is post.comp on this adapter
 // and includes its readback. Helper post is not run. Peer copy stays disabled.
 MatchedPresent measure_matched_present(const std::vector<uint32_t>& source, uint32_t width, uint32_t height, int frames);
 std::string format_matched_present(const MatchedPresent& report);
 
-struct PrimaryPost {
-    int adapters = 0;
-    std::vector<uint32_t> pixels;
-    std::vector<double> samples;
-    std::vector<double> intervals;
-};
-
-// post.comp sharpen on one adapter. Each sample includes the readback.
-PrimaryPost repeat_primary_post(const std::vector<uint32_t>& source, uint32_t width, uint32_t height, int frames);
+// The callback must finish the upload, present and wait before returning
+// the narrower submit-to-present duration. The adapter must match the post device.
+using PresentImage = std::function<double(const std::vector<uint32_t>&, const AdapterId&)>;
+MatchedPresent measure_cycles(const std::vector<uint32_t>& source, uint32_t width, uint32_t height,
+                              int frames, double budget_ms, const PresentImage& present);
 
 }  // namespace opensli

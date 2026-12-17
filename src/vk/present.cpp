@@ -1,4 +1,4 @@
-#include "present.hpp"
+#include "paths.hpp"
 #include "../runtime/metadata.hpp"
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -34,32 +34,6 @@ void pump() {
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }
-}
-
-double median_of(std::vector<double> values) {
-    if (values.empty()) return 0;
-    std::sort(values.begin(), values.end());
-    const double index = 0.5 * static_cast<double>(values.size() - 1);
-    const size_t lo = static_cast<size_t>(std::floor(index));
-    const size_t hi = static_cast<size_t>(std::ceil(index));
-    return values[lo] + (values[hi] - values[lo]) * (index - static_cast<double>(lo));
-}
-
-double rank_stat(std::vector<double> values, double fraction) {
-    if (values.empty()) return 0;
-    std::sort(values.begin(), values.end());
-    const auto index = static_cast<size_t>(std::ceil(fraction * static_cast<double>(values.size()))) - 1;
-    return values[index];
-}
-
-void fill_path(PresentPath& path, const std::vector<double>& samples, const std::vector<double>& intervals) {
-    path.frames = static_cast<int>(samples.size());
-    path.median_ms = median_of(samples);
-    path.p95_ms = rank_stat(samples, 0.95);
-    path.p99_ms = rank_stat(samples, 0.99);
-    path.interval_median_ms = median_of(intervals);
-    path.interval_p95_ms = rank_stat(intervals, 0.95);
-    path.interval_p99_ms = rank_stat(intervals, 0.99);
 }
 
 }  // helpers
@@ -165,6 +139,11 @@ struct PersistentSwapchain::State {
             if (chosen) break;
         }
         if (!chosen) throw std::runtime_error("no graphics queue can present this window");
+        VkPhysicalDeviceIDProperties id{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+        VkPhysicalDeviceProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        props.pNext = &id;
+        vkGetPhysicalDeviceProperties2(chosen, &props);
+        std::copy_n(id.deviceUUID, stats.adapter_id.size(), stats.adapter_id.begin());
         float priority = 1;
         const char* device_extensions[] = {"VK_KHR_swapchain"};
         VkDeviceQueueCreateInfo queue_info{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
@@ -366,8 +345,9 @@ struct PersistentSwapchain::State {
     }
 };
 
-PersistentSwapchain::PersistentSwapchain(uint32_t width, uint32_t height) : state_(new State) {
+PersistentSwapchain::PersistentSwapchain(uint32_t width, uint32_t height) : state_(nullptr) {
     if (!width || !height) throw std::runtime_error("bad present request");
+    state_ = new State;
     try {
         state_->open(width, height);
     } catch (...) {
@@ -401,39 +381,10 @@ PresentStats present_rgba(const SdrView& pixels, int frames) {
     PresentStats stats = session.info();
     stats.frames = frames;
     stats.presented = true;
-    stats.median_ms = median_of(samples);
+    stats.median_ms = summarize_times(samples, {}).median_ms;
     stats.owner = "primary";
     stats.detail = "owned-frame copy; completion fence waited; present-call time excludes display photon latency";
     return stats;
-}
-
-PresentPath summarize_times(std::vector<double> samples, std::vector<double> intervals) {
-    PresentPath path;
-    fill_path(path, samples, intervals);
-    return path;
-}
-
-PresentPath present_repeated(PersistentSwapchain& swap, const std::vector<uint32_t>& pixels, int frames) {
-    if (frames < 1 || frames > 60) throw std::runtime_error("bad present request");
-    OwnedFrame frame;
-    frame.color = ColorSpace::Srgb8;
-    frame.width = static_cast<int>(swap.width());
-    frame.height = static_cast<int>(swap.height());
-    const SdrView view = sdr_view(pixels, frame);
-    if (!view.data) throw std::runtime_error("source pixel buffer is too short");
-    std::vector<double> samples;
-    std::vector<double> intervals;
-    std::chrono::steady_clock::time_point previous{};
-    for (int i = 0; i < frames; ++i) {
-        swap.upload(view);
-        samples.push_back(swap.present());
-        const auto ended = std::chrono::steady_clock::now();
-        if (i) intervals.push_back(std::chrono::duration<double, std::milli>(ended - previous).count());
-        previous = ended;
-    }
-    PresentPath path;
-    fill_path(path, samples, intervals);
-    return path;
 }
 
 PaceReport present_scheduled(PresentationLoop& loop, const std::vector<ScheduledFrame>& frames) {
@@ -444,20 +395,11 @@ PaceReport present_scheduled(PresentationLoop& loop, const std::vector<Scheduled
     std::chrono::steady_clock::time_point previous{};
     bool have_previous = false;
     for (const ScheduledFrame& item : frames) {
+        const auto started = std::chrono::steady_clock::now();
         const bool sdr = item.owned.color == ColorSpace::Srgb8;
         const SdrView native = (sdr && item.native) ? sdr_view(*item.native, item.owned) : SdrView{};
-        if (!sdr || !native.data) {
-            if (!sdr && !item.owned.hdr_surface && item.owned.frame_id <= static_cast<uint64_t>(std::numeric_limits<int>::max())) {
-                Frame ticket;
-                ticket.id = static_cast<int>(item.owned.frame_id);
-                ticket.deadline_ms = item.deadline_ms;
-                ticket.epoch = loop.gate_epoch_for(item.owned);
-                loop.submit(item.owned, ticket, item.now_ms, true);
-            }
-            ++report.bypassed;
-            continue;
-        }
-        if (item.owned.frame_id > static_cast<uint64_t>(std::numeric_limits<int>::max())) {
+        if (!native.data || !std::isfinite(item.now_ms) || !std::isfinite(item.deadline_ms) ||
+            item.owned.frame_id > static_cast<uint64_t>(std::numeric_limits<int>::max())) {
             ++report.bypassed;
             continue;
         }
@@ -494,12 +436,18 @@ PaceReport present_scheduled(PresentationLoop& loop, const std::vector<Scheduled
         previous = ended;
         have_previous = true;
         ++report.presented;
-        loop.scheduler().observe(0, 0, ms);
+        // The swapchain call reports only submission through present return.
+        // Use elapsed wall time through the wait for actual scheduling decisions.
+        const double elapsed = std::chrono::duration<double, std::milli>(ended - started).count();
+        loop.scheduler().observe(0, 0, elapsed);
         if (kind == ScheduleDisposition::Admitted) {
             ++report.queued;
-            const LoopEvent done = loop.finish(ticket, item.now_ms + ms);
+            const LoopEvent done = loop.finish(ticket, item.now_ms + elapsed);
             if (done.presented) ++report.completed;
-            else if (done.dropped) ++report.missed;
+            else if (done.dropped) {
+                ++report.missed;
+                ++report.late_after_submit;
+            }
         } else {
             loop.remember_shown(item.owned);
             ++report.native_fallback;
@@ -511,15 +459,16 @@ PaceReport present_scheduled(PresentationLoop& loop, const std::vector<Scheduled
         report.color = swap->info().color;
         report.mode = swap->info().mode;
     }
-    report.present_median_ms = median_of(samples);
-    report.present_p95_ms = rank_stat(samples, 0.95);
-    report.present_p99_ms = rank_stat(samples, 0.99);
-    report.interval_median_ms = median_of(intervals);
-    report.interval_p95_ms = rank_stat(intervals, 0.95);
-    report.interval_p99_ms = rank_stat(intervals, 0.99);
+    const auto timings = summarize_times(samples, intervals);
+    report.present_median_ms = timings.median_ms;
+    report.present_p95_ms = timings.p95_ms;
+    report.present_p99_ms = timings.p99_ms;
+    report.interval_median_ms = timings.interval_median_ms;
+    report.interval_p95_ms = timings.interval_p95_ms;
+    report.interval_p99_ms = timings.interval_p99_ms;
     report.multiplier = loop.multiplier();
     report.epoch = loop.scheduler().epoch();
-    report.detail = "persistent swapchain; queued, completed and missed are separate; native image stays up while calibrating or missing a deadline; loop interval includes host upload, present return and the completion-fence wait; present-call time excludes display photon latency";
+    report.detail = "scripted budgets (0/1000 ms), precomputed images. Admission misses use native. A late submit cannot be recalled. Timings exclude display latency.";
     return report;
 }
 
@@ -577,9 +526,10 @@ PaceReport demonstrate_live_schedule(const std::vector<uint32_t>& pixels, const 
 }
 
 std::string format_pace(const PaceReport& report) {
-    return "pace queued " + std::to_string(report.queued) +
+    return "scripted_pace queued " + std::to_string(report.queued) +
            " completed " + std::to_string(report.completed) +
            " missed " + std::to_string(report.missed) +
+           " late_after_submit " + std::to_string(report.late_after_submit) +
            " calibrating " + std::to_string(report.calibrating) +
            " native_fallback " + std::to_string(report.native_fallback) +
            " bypassed " + std::to_string(report.bypassed) +

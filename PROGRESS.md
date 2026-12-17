@@ -4,13 +4,19 @@ Branch: `develop/presentation-runtime`. Do not merge to `main` or tag v1.0 from 
 
 ## Current work
 
-Follow [the roadmap](ROADMAP.md). The persistent swapchain and the one-adapter native versus primary-post timings below are in the branch. Helper post, a second display and peer DMA still need physical hardware.
+Follow [the roadmap](ROADMAP.md). Rebuild on Windows, rerun CTest and record the new `--pace` output on the 5090. Helper post, a second display and peer DMA still require physical validation.
+
+## Timing review of `ea16e37`
+
+The previous trial timed repeated presentation of the final sharpened image separately from processing. Its deadline check counted only submission through present return. Keep the historical numbers below as component measurements. The revised trial records complete native and primary cycles and a separate 8.33 ms decision trial. See [timing definitions](docs/architecture.md#timing-the-owned-presenter).
+
+Linux Release passed 18/18 CTests. The Vulkan transport test also passed with synchronization validation on llvmpipe and SwiftShader individually. A test sink returned zero submit time but waited at least 1 ms. Both totals included that delay. A zero budget forced 21 native fallbacks and a generous budget admitted 21 sharpened frames. These checks run the real sharpening shader with a test sink and no display. Six Windows translation units cross-compiled with MinGW. Physical Windows timing for this revision remains pending.
 
 ## Windows persistent swapchain
 
 Date: 17 December 2026. `build-cursor` Release. Fast-forwarded to `728c240` before these edits. CTest passed 20/20 in 12.71 seconds at that commit, then 20/20 in 13.89 seconds after the swapchain work. One adapter: NVIDIA GeForce RTX 5090, 32187 MiB, API 1.4. The figures below are from one later `GpuTests` invocation of that same binary, not from the CTest log. Mailbox, srgb8. Peer copy was not attempted. None of these times are input-to-photon.
 
-The live schedule kept one swapchain for the calibration frames, the predicted miss and the admitted frame, then opened a second after a 256x144 crop. Queued 1, completed 1, missed 1, calibrating 21, native fallback 22, bypassed 4, presented 23, processed presents 1. Present-call median/p95/p99 0.1826/1.0072/1.3524 ms. Loop-interval median/p95/p99 0.2241/0.3071/0.3651 ms. The interval includes host upload, the present return and the completion-fence wait.
+The scripted schedule used 0 and 1000 ms budgets with precomputed images. It kept one swapchain for the calibration frames, the predicted miss and the admitted frame, then opened a second after a 256x144 crop. Queued 1, completed 1, missed 1, calibrating 21, native fallback 22, bypassed 4, presented 23, processed presents 1. Present-call median/p95/p99 0.1826/1.0072/1.3524 ms. Loop-interval median/p95/p99 0.2241/0.3071/0.3651 ms. The interval includes host upload, the present return and the completion-fence wait.
 
 The matched run used the same 320x180 source for 30 repeats on one swapchain. Primary post is `post.comp` sharpen and includes readback. The following present-call series does not include that readback. They are separate instruments. Helper post was not run.
 
