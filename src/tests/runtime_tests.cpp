@@ -1,6 +1,7 @@
 #include "../engine/passes.hpp"
 #include "../net/protocol.hpp"
 #include "../runtime/frame_gate.hpp"
+#include "../runtime/scene.hpp"
 #include "../vk/present.hpp"
 #include "../runtime/present_loop.hpp"
 #include "../runtime/frame_pool.hpp"
@@ -574,6 +575,37 @@ void test_present_loop() {
     expect(native.pending() == 0, "a predicted miss is not queued");
 }
 
+void test_scene_and_profile() {
+    const auto first = moving_scene_frame(0, 4, 3);
+    const auto repeat = moving_scene_frame(0, 4, 3);
+    const auto next = moving_scene_frame(1, 4, 3);
+    expect(scene_frame_matches(first, 0, 4, 3) && first == repeat && first != next, "moving scene repeats");
+    expect(first.size() == 12 && first[0] == 0xff000000u && first[1] == 0xff101418u &&
+           next[1] == 0xff000001u && next[0] == 0xff101418u, "marker moves with the frame index");
+    FrameOrder order;
+    order.observe(0);
+    order.observe(1);
+    order.observe(2);
+    expect(order.ok && order.accepted == 3, "chronological frames");
+    order.observe(2);
+    expect(!order.ok && order.accepted == 3, "a repeated index breaks order");
+    double budget = 0;
+    expect(refresh_budget_ms(60, budget) && budget > 16.6 && budget < 16.7, "60 Hz budget");
+    expect(refresh_budget_ms(120, budget) && budget > 8.3 && budget < 8.4, "120 Hz budget");
+    expect(!refresh_budget_ms(144, budget) && !refresh_budget_ms(0, budget), "other refresh rates are rejected");
+    expect(allow_display_path(true, false, false, false, false, false, 60) == ProfileBlock::Peer, "peer stays blocked");
+    expect(allow_display_path(false, true, false, false, false, false, 60) == ProfileBlock::Helper, "helper post stays blocked");
+    expect(allow_display_path(false, false, true, false, false, false, 60) == ProfileBlock::Hdr, "hdr stays blocked");
+    expect(allow_display_path(false, false, false, true, false, false, 60) == ProfileBlock::Vrr, "vrr stays blocked");
+    expect(allow_display_path(false, false, false, false, true, false, 60) == ProfileBlock::Fullscreen, "fullscreen stays blocked");
+    expect(allow_display_path(false, false, false, false, false, true, 60) == ProfileBlock::Monitor, "monitor loss stays blocked");
+    expect(allow_display_path(false, false, false, false, false, false, 90) == ProfileBlock::Refresh, "unknown budget stays blocked");
+    expect(allow_display_path(false, false, false, false, false, false, 60) == ProfileBlock::Allow, "60 Hz sdr budget is allowed");
+    expect(allow_display_path(false, false, false, false, false, false, 120) == ProfileBlock::Allow, "120 Hz sdr budget is allowed");
+    expect(std::string(profile_reason(ProfileBlock::Peer)) == "peer copy stays disabled", "peer reason");
+    expect(std::string(profile_reason(ProfileBlock::Helper)) == "helper post needs a second physical gpu", "helper reason");
+}
+
 void test_transport_choice() {
     TransportOffer offer;
     offer.staged_integrity = true;
@@ -606,6 +638,7 @@ int main() {
 #endif
         test_frame_gate();
         test_present_loop();
+        test_scene_and_profile();
         test_copy_window();
         test_transport_probe();
         test_transport_choice();

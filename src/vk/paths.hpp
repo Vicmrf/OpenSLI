@@ -1,5 +1,6 @@
 #pragma once
 #include "present.hpp"
+#include "../runtime/scene.hpp"
 #include <string>
 #include <functional>
 #include <cstdint>
@@ -71,14 +72,30 @@ struct MatchedPresent {
 
 PresentPath summarize_times(const std::vector<double>& samples, const std::vector<double>& intervals);
 
-// Same source and extent, 20 to 60 frames for estimator calibration. Primary post is post.comp on this adapter
-// and includes its readback. Helper post is not run. Peer copy stays disabled.
-MatchedPresent measure_matched_present(const std::vector<uint32_t>& source, uint32_t width, uint32_t height, int frames);
-std::string format_matched_present(const MatchedPresent& report);
-
 // The callback must finish the upload, present and wait before returning
 // the narrower submit-to-present duration. The adapter must match the post device.
 using PresentImage = std::function<double(const std::vector<uint32_t>&, const AdapterId&)>;
+
+// Same source and extent, 20 to 60 frames for estimator calibration. Primary post is post.comp on this adapter
+// and includes its readback. Helper post is not run. Peer copy stays disabled.
+MatchedPresent measure_matched_present(const std::vector<uint32_t>& source, uint32_t width, uint32_t height, int frames, int hz = 120);
+std::string format_matched_present(const MatchedPresent& report);
+
+struct MovingScene {
+    MatchedPresent cycles;
+    int hz = 0;
+    int identity_native = 0;
+    int identity_post_source = 0;
+    int chronological = 0;
+    bool order_ok = false;
+};
+
+// The same generated frames feed native and primary. Identity counts measured
+// frames only. Helper post and peer copy stay disabled.
+MovingScene measure_moving_scene(uint32_t width, uint32_t height, int frames, int hz, const PresentImage& present);
+MovingScene present_moving_scene(uint32_t width, uint32_t height, int frames, int hz);
+std::string format_moving_scene(const MovingScene& scene);
+
 MatchedPresent measure_cycles(const std::vector<uint32_t>& source, uint32_t width, uint32_t height,
                               int frames, double budget_ms, const PresentImage& present);
 

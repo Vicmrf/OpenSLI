@@ -16,7 +16,7 @@ void usage() {
               << "  --devices\n"
               << "  --transport [--in-flight 1|2|3]\n"
               << "  --present\n"
-              << "  --pace\n"
+              << "  --pace [--hz 60|120]\n"
               << "  --manage\n"
               << "The Orbit benchmark remains OpenSLI.exe.\n";
 }
@@ -28,6 +28,7 @@ int main(int argc, char** argv) {
         bool transport = false;
         bool present = false;
         bool pace = false;
+        int hz = 0;
         uint32_t depth = 0;
         for (int i = 1; i < argc; ++i) {
             const std::string arg = argv[i];
@@ -45,6 +46,12 @@ int main(int argc, char** argv) {
             }
             else if (arg == "--present") present = true;
             else if (arg == "--pace") pace = true;
+            else if (arg == "--hz") {
+                if (hz || ++i >= argc) throw std::invalid_argument("supply one --hz value");
+                const std::string value = argv[i];
+                if (value != "60" && value != "120") throw std::invalid_argument("--hz expects 60 or 120");
+                hz = value == "60" ? 60 : 120;
+            }
             else if (arg == "--help") {
                 usage();
                 return 0;
@@ -53,6 +60,7 @@ int main(int argc, char** argv) {
             }
         }
         if (depth && !transport) throw std::invalid_argument("--in-flight requires --transport");
+        if (hz && !pace) throw std::invalid_argument("--hz requires --pace");
         if (transport) {
             const opensli::TransportReport report = opensli::measure_transports(depth ? depth : 2);
             std::cout << opensli::format_transport_report(report);
@@ -80,11 +88,34 @@ int main(int argc, char** argv) {
         }
         if (pace) {
             const auto pixels = opensli::render_primary_frame(320, 180);
-            const opensli::MatchedPresent matched = opensli::measure_matched_present(pixels, 320, 180, 30);
-            std::cout << opensli::format_matched_present(matched);
-            const opensli::PaceReport live = opensli::demonstrate_live_schedule(pixels, &matched.primary_frame);
+            const int rates[2] = {hz ? hz : 60, hz ? hz : 120};
+            const int rate_count = hz ? 1 : 2;
+            bool failed = false;
+            std::vector<uint32_t> processed;
+            for (int rate_index = 0; rate_index < rate_count; ++rate_index) {
+                const int rate = rates[rate_index];
+                if (opensli::allow_display_path(false, false, false, false, false, false, rate) != opensli::ProfileBlock::Allow) {
+                    failed = true;
+                    continue;
+                }
+                const opensli::MatchedPresent matched = opensli::measure_matched_present(pixels, 320, 180, 30, rate);
+                std::cout << opensli::format_matched_present(matched);
+                if (processed.empty()) processed = matched.primary_frame;
+                const opensli::MovingScene moving = opensli::present_moving_scene(320, 180, 20, rate);
+                std::cout << opensli::format_moving_scene(moving);
+                if (matched.helper_post || matched.native_present.frames != 30 || moving.cycles.helper_post ||
+                    !moving.order_ok || moving.identity_native != 20 || moving.identity_post_source != 20 ||
+                    moving.chronological != 40) {
+                    failed = true;
+                }
+            }
+            const opensli::PaceReport live = opensli::demonstrate_live_schedule(pixels, processed.empty() ? nullptr : &processed);
             std::cout << opensli::format_pace(live);
-            if (matched.helper_post || matched.native_present.frames != 30 || live.completed < 1 || live.native_fallback < 1) {
+            const opensli::ResizeReport resized = opensli::measure_resize_recovery();
+            std::cout << opensli::format_resize(resized);
+            if (failed || live.completed < 1 || live.native_fallback < 1 || !resized.order_ok ||
+                resized.presented != 4 || resized.identity != resized.presented || !resized.stale_bypassed ||
+                !resized.history_cleared || resized.swapchains < 2) {
                 return 1;
             }
         }

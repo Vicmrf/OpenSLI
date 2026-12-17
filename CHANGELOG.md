@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add a repeatable moving scene, 60 and 120 Hz deadline budgets, chronological frame checks, and swapchain resize recovery that clears frame history.
+- Fail closed for peer copy, helper post, HDR, VRR, fullscreen and monitor loss. Those blocks are not physical measurements.
 - Measure each primary sharpen through its own presentation fence and compare full cycles with native upload on the same Vulkan device. Add a separate 8.33 ms budget trial and label the scripted check.
 - Include upload, acquire and fence waits in the scripted deadline accounting. Report late submissions separately from predicted misses.
 

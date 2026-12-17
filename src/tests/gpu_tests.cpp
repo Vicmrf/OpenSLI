@@ -122,6 +122,29 @@ int main() {
             pace.swapchains != 2 || pace.late_after_submit != 0 || pace.presented != pace.native_fallback + pace.queued) {
             ++failures;
         }
+        auto check_moving = [&](int hz, double low, double high) {
+            const opensli::MovingScene scene = opensli::present_moving_scene(320, 180, 20, hz);
+            std::cout << opensli::format_moving_scene(scene);
+            const opensli::MatchedPresent& cycles = scene.cycles;
+            const int parts = cycles.processed_on_time + cycles.processed_late + cycles.predicted_fallback +
+                              cycles.fallback_after_post;
+            if (!scene.order_ok || scene.hz != hz || scene.identity_native != 20 || scene.identity_post_source != 20 ||
+                scene.chronological != 40 || cycles.helper_post || cycles.budget_ms <= low || cycles.budget_ms >= high ||
+                cycles.native_total.frames != 20 || cycles.primary_total.frames != 20 || cycles.native_total.median_ms <= 0 ||
+                cycles.primary_total.median_ms <= 0 || parts != 20 ||
+                cycles.native_late > cycles.predicted_fallback + cycles.fallback_after_post) {
+                ++failures;
+            }
+        };
+        check_moving(60, 16.6, 16.7);
+        check_moving(120, 8.3, 8.4);
+        const opensli::ResizeReport resized = opensli::measure_resize_recovery();
+        std::cout << opensli::format_resize(resized);
+        if (resized.presented != 4 || resized.swapchains < 2 || resized.identity != resized.presented ||
+            resized.chronological != 4 || !resized.order_ok || !resized.stale_bypassed || !resized.history_cleared ||
+            resized.epoch < 1) {
+            ++failures;
+        }
     } catch (const std::exception& ex) {
         std::cerr << "present failed: " << ex.what() << "\n";
         ++failures;

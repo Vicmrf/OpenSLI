@@ -330,4 +330,98 @@ MatchedPresent measure_cycles(const Pixels& source, uint32_t width, uint32_t hei
     return report;
 }
 
+MovingScene measure_moving_scene(uint32_t width, uint32_t height, int frames, int hz, const PresentImage& present) {
+    double budget = 0;
+    if (frames < 20 || frames > 60 || !width || !height || !refresh_budget_ms(hz, budget) || !present)
+        throw std::runtime_error("bad moving scene");
+    Instance instance;
+    auto adapters = enumerate(instance.i);
+    if (adapters.empty()) throw std::runtime_error("no Vulkan device");
+    AdapterId id{};
+    std::copy_n(adapters[0].id.deviceUUID, id.size(), id.begin());
+    if (id == AdapterId{}) throw std::runtime_error("missing post adapter UUID");
+    Device device(adapters[0], width, height, 1);
+    device.historyBytes = 8ull * width * height;
+    device.init(load_spirv("post.spv"));
+    auto frame_at = [&](int index) {
+        auto image = moving_scene_frame(index, width, height);
+        if (!scene_frame_matches(image, index, width, height)) throw std::runtime_error("moving frame was not repeatable");
+        return image;
+    };
+    auto sharpen = [&](const Pixels& image) {
+        device.post(image, 1, 1, 0, true, {});
+        auto posted = device.collect();
+        for (auto& pixel : posted) {
+            if ((pixel >> 24) != 1u) throw std::runtime_error("Post identity error");
+            pixel |= 0xff000000u;
+        }
+        return posted;
+    };
+    MovingScene scene;
+    scene.hz = hz;
+    FrameOrder native_order, post_order;
+    present(frame_at(0), id);
+    present(sharpen(frame_at(0)), id);
+    Series native, primary;
+    Scheduler scheduler(2, 1.0);
+    for (int i = 0; i < frames; ++i) {
+        const auto image = frame_at(i);
+        ++scene.identity_native;
+        native_order.observe(i);
+        const auto start = Clock::now();
+        present(image, id);
+        const auto end = Clock::now();
+        native.add(elapsed_ms(start, end), end);
+    }
+    for (int i = 0; i < frames; ++i) {
+        const auto image = frame_at(i);
+        ++scene.identity_post_source;
+        post_order.observe(i);
+        const auto start = Clock::now();
+        const auto posted = sharpen(image);
+        const auto ready = Clock::now();
+        present(posted, id);
+        const auto end = Clock::now();
+        primary.add(elapsed_ms(start, end), end);
+        scheduler.observe(0, elapsed_ms(start, ready), elapsed_ms(ready, end));
+    }
+    for (int i = 0; i < frames; ++i) {
+        const auto image = frame_at(i);
+        const auto start = Clock::now();
+        const Frame ticket{i, budget, scheduler.epoch()};
+        const bool admitted = scheduler.admit(ticket, 0);
+        Pixels posted;
+        if (admitted) posted = sharpen(image);
+        const auto ready = Clock::now();
+        const double spent = elapsed_ms(start, ready);
+        const bool use_post = admitted && spent + scheduler.path_p95(2) <= budget;
+        present(use_post ? posted : image, id);
+        const auto end = Clock::now();
+        const double elapsed = elapsed_ms(start, end);
+        if (admitted) scheduler.complete(ticket, elapsed);
+        if (use_post) {
+            scheduler.observe(0, spent, elapsed_ms(ready, end));
+            if (elapsed <= budget) ++scene.cycles.processed_on_time;
+            else ++scene.cycles.processed_late;
+        } else {
+            if (admitted) ++scene.cycles.fallback_after_post;
+            else ++scene.cycles.predicted_fallback;
+            if (elapsed > budget) ++scene.cycles.native_late;
+        }
+    }
+    scene.chronological = native_order.accepted + post_order.accepted;
+    scene.order_ok = native_order.ok && post_order.ok && native_order.accepted == frames && post_order.accepted == frames;
+    scene.cycles.native_total = summarize_times(native.samples, native.intervals);
+    scene.cycles.primary_total = summarize_times(primary.samples, primary.intervals);
+    scene.cycles.budget_ms = budget;
+    scene.cycles.adapters = static_cast<int>(adapters.size());
+    scene.cycles.helper_post = false;
+    scene.cycles.helper_detail = std::to_string(adapters.size()) +
+                                 " Vulkan adapter(s), helper post and peer copy disabled";
+    scene.cycles.detail = "repeatable moving scene. Native and primary use the same frame index. "
+                          "Totals include upload and the presentation fence. Primary also includes sharpen and readback. "
+                          "refresh_hz " + std::to_string(hz) + ". No scanout or photon timing.";
+    return scene;
+}
+
 }  // namespace opensli

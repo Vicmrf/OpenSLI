@@ -525,6 +525,76 @@ PaceReport demonstrate_live_schedule(const std::vector<uint32_t>& pixels, const 
     return present_scheduled(loop, frames);
 }
 
+ResizeReport measure_resize_recovery() {
+    ResizeReport report;
+    PresentationLoop loop;
+    FrameOrder order;
+    std::unique_ptr<PersistentSwapchain> swap;
+    const int epoch_before = loop.scheduler().epoch();
+    int shown_w = 0;
+    int shown_h = 0;
+    auto show = [&](int index, int width, int height, bool stale) {
+        const auto pixels = moving_scene_frame(index, static_cast<uint32_t>(width), static_cast<uint32_t>(height));
+        OwnedFrame owned = scheduled_source(static_cast<uint64_t>(index + 1), width, height);
+        Frame ticket;
+        ticket.id = index + 1;
+        ticket.deadline_ms = 1000;
+        ticket.epoch = loop.gate_epoch_for(owned);
+        const int epoch_before_submit = loop.scheduler().epoch();
+        const bool extent_changed = shown_w != 0 && (shown_w != width || shown_h != height);
+        const LoopEvent event = loop.submit(owned, ticket, 0, true);
+        const bool finite_after = std::isfinite(loop.scheduler().estimate());
+        const ScheduleDisposition kind = disposition(event, finite_after);
+        if (extent_changed && !finite_after && loop.scheduler().epoch() > epoch_before_submit) report.history_cleared = true;
+        if (kind == ScheduleDisposition::Bypass) {
+            if (stale) report.stale_bypassed = true;
+            return;
+        }
+        if (!swap || swap->width() != static_cast<uint32_t>(width) || swap->height() != static_cast<uint32_t>(height)) {
+            swap.reset(new PersistentSwapchain(static_cast<uint32_t>(width), static_cast<uint32_t>(height)));
+            ++report.swapchains;
+        }
+        if (scene_frame_matches(pixels, index, static_cast<uint32_t>(width), static_cast<uint32_t>(height))) ++report.identity;
+        order.observe(index);
+        const auto began = std::chrono::steady_clock::now();
+        swap->upload({pixels.data(), static_cast<uint32_t>(width), static_cast<uint32_t>(height), static_cast<uint32_t>(width)});
+        const double call = swap->present();
+        const auto ended = std::chrono::steady_clock::now();
+        const double elapsed = std::chrono::duration<double, std::milli>(ended - began).count();
+        ++report.presented;
+        loop.scheduler().observe(0, 0, elapsed);
+        if (kind == ScheduleDisposition::Admitted) loop.finish(ticket, elapsed);
+        else loop.remember_shown(owned);
+        shown_w = width;
+        shown_h = height;
+        (void)call;
+    };
+    show(0, 32, 32, false);
+    show(1, 32, 32, false);
+    show(2, 48, 32, false);
+    show(2, 48, 32, true);
+    show(3, 48, 32, false);
+    report.chronological = order.accepted;
+    report.order_ok = order.ok && order.accepted == 4;
+    report.epoch = loop.scheduler().epoch();
+    report.history_cleared = report.history_cleared && report.epoch > epoch_before;
+    report.detail = "extent change clears frame history and opens another swapchain. A repeated id does not present. "
+                    "The following frame continues in order. No monitor mode was changed.";
+    return report;
+}
+
+std::string format_resize(const ResizeReport& report) {
+    return "resize_recovery presented " + std::to_string(report.presented) +
+           " swapchains " + std::to_string(report.swapchains) +
+           " identity " + std::to_string(report.identity) +
+           " chronological " + std::to_string(report.chronological) +
+           " order_ok " + (report.order_ok ? "yes" : "no") +
+           " stale_bypassed " + (report.stale_bypassed ? "yes" : "no") +
+           " history_cleared " + (report.history_cleared ? "yes" : "no") +
+           " epoch " + std::to_string(report.epoch) +
+           "\n" + report.detail + "\n";
+}
+
 std::string format_pace(const PaceReport& report) {
     return "scripted_pace queued " + std::to_string(report.queued) +
            " completed " + std::to_string(report.completed) +

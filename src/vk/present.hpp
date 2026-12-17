@@ -128,4 +128,21 @@ PaceReport demonstrate_live_schedule(const std::vector<uint32_t>& pixels, const 
 
 std::string format_pace(const PaceReport& report);
 
+struct ResizeReport {
+    int presented = 0;
+    int swapchains = 0;
+    int identity = 0;
+    int chronological = 0;
+    bool order_ok = false;
+    bool stale_bypassed = false;
+    bool history_cleared = false;
+    int epoch = 0;
+    std::string detail;
+};
+
+// Presents a short moving sequence, changes the extent, and continues in order.
+// The resize clears scheduler samples. A repeated id does not present.
+ResizeReport measure_resize_recovery();
+std::string format_resize(const ResizeReport& report);
+
 }  // namespace opensli

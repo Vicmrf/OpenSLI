@@ -4,13 +4,70 @@ Branch: `develop/presentation-runtime`. Do not merge to `main` or tag v1.0 from 
 
 ## Current work
 
-Follow [the roadmap](ROADMAP.md). Rebuild on Windows, rerun CTest and record the new `--pace` output on the 5090. Helper post, a second display and peer DMA still require physical validation.
+Follow [the roadmap](ROADMAP.md). The moving-scene, 60/120 deadline and resize checks below are recorded. Next software work is depth, motion, HUD, color, screenshots and overlays. Helper post, a second display and peer DMA still require physical validation.
+
+## Full cycles at `0e35c80`
+
+Date: 17 December 2026. `build-cursor` Release, before the moving-scene change. CTest passed 20/20 in 15.57 seconds. `opensli-runtime --pace` from `build-cursor\bin\Release` exited 0. One adapter: NVIDIA GeForce RTX 5090, mailbox, srgb8, one static 320x180 source, 30 frames, budget 1000/120 = 8.33333 ms. Helper post was not run. Peer copy was not attempted. These totals are a different instrument from the component table at `ea16e37`. None of these times are input-to-photon.
+
+| Path | Median / p95 / p99 (ms) | Interval median / p95 / p99 (ms) |
+| --- | --- | --- |
+| Native total | 0.136000 / 0.228400 / 0.228700 | 0.136200 / 0.195200 / 0.230600 |
+| Primary total | 0.487300 / 0.814100 / 1.048300 | 0.487800 / 0.816700 / 1.053300 |
+| Native present | 0.116900 / 0.197300 / 0.208600 | 0.136200 / 0.195200 / 0.230600 |
+| Primary post, readback included | 0.279600 / 0.449000 / 0.586600 | 0.488300 / 0.869000 / 0.911700 |
+| Present of the post output | 0.131350 / 0.345100 / 0.571300 | 0.487800 / 0.816700 / 1.053300 |
+
+The separate budget trial counted processed on time 30, processed late 0, predicted fallback 0, fallback after post 0, native late 0. Scripted pace: queued 1, completed 1, missed 1, late after submit 0, calibrating 21, native fallback 22, bypassed 4, presented 23, processed 1, swapchains 2. Present-call median/p95/p99 0.171900/0.861600/1.424800 ms. Loop-interval median/p95/p99 0.184100/0.343000/0.551000 ms.
+
+## Moving scene and both deadline budgets
+
+Same machine and `build-cursor` Release, after the moving-scene change. CTest passed 20/20 in 14.19 seconds. `opensli-runtime --pace` exited 0 and ran both budgets. 16.6667 ms and 8.33333 ms are 1000/60 and 1000/120 deadlines. They are not measured monitor modes. One adapter. Helper post was not run. Peer copy was not attempted. This is not a speedup and not input-to-photon.
+
+Static 320x180, 30 frames, 60 Hz deadline:
+
+| Path | Median / p95 / p99 (ms) | Interval median / p95 / p99 (ms) |
+| --- | --- | --- |
+| Native total | 0.134600 / 0.525800 / 0.935700 | 0.125600 / 0.528000 / 0.938200 |
+| Primary total | 0.458000 / 1.081800 / 1.423800 | 0.453900 / 1.082500 / 1.424100 |
+| Native present | 0.112050 / 0.328800 / 0.875700 | 0.125600 / 0.528000 / 0.938200 |
+| Primary post, readback included | 0.261400 / 0.578400 / 1.210400 | 0.457200 / 1.079600 / 1.479900 |
+| Present of the post output | 0.095400 / 0.245600 / 0.246300 | 0.453900 / 1.082500 / 1.424100 |
+
+Processed on time 30. Processed late, predicted fallback, fallback after post and native late were 0.
+
+Static 320x180, 30 frames, 120 Hz deadline:
+
+| Path | Median / p95 / p99 (ms) | Interval median / p95 / p99 (ms) |
+| --- | --- | --- |
+| Native total | 0.153700 / 0.513500 / 0.685600 | 0.152500 / 0.513600 / 0.685700 |
+| Primary total | 0.480300 / 0.826400 / 0.838400 | 0.481000 / 0.826800 / 0.838700 |
+| Native present | 0.121700 / 0.278800 / 0.362700 | 0.152500 / 0.513600 / 0.685700 |
+| Primary post, readback included | 0.278900 / 0.573200 / 0.623200 | 0.482300 / 0.803900 / 0.867900 |
+| Present of the post output | 0.111400 / 0.220200 / 0.410200 | 0.481000 / 0.826800 / 0.838700 |
+
+Processed on time 30. The other four budget counts were 0.
+
+The moving scene used 20 generated frames. Native and primary shared each index. Identity was 20 and 20. Chronological accepts were 40. Order was intact. Warmup frames are not in those counts. The moving-scene component rows stay at zero; only the totals are that instrument. Primary totals include sharpen and readback.
+
+| Budget | Native total median / p95 / p99 (ms) | Primary total median / p95 / p99 (ms) | On time |
+| --- | --- | --- | --- |
+| 16.6667 ms | 0.200900 / 0.575100 / 0.820000 | 0.489800 / 0.684200 / 0.809500 | 20 |
+| 8.33333 ms | 0.169800 / 0.249600 / 0.277600 | 0.467400 / 0.988900 / 1.594500 | 20 |
+
+Intervals for those totals were 0.229300/0.831800/0.831800 and 0.496700/0.826100/0.826100 at 60, then 0.181900/0.290600/0.290600 and 0.481900/1.602200/1.602200 at 120.
+
+Scripted pace on this binary: queued 1, completed 1, missed 1, late after submit 0, calibrating 21, native fallback 22, bypassed 4, presented 23, processed 1, swapchains 2. Present-call median/p95/p99 0.179100/1.322300/1.501200 ms. Loop-interval median/p95/p99 0.198400/0.554000/0.580300 ms. Mailbox, srgb8.
+
+Resize recovery presented 4 frames, opened 2 swapchains, matched 4 images, accepted 4 indices in order, bypassed the repeated id, and cleared history (epoch 1). The extent went from 32x32 to 48x32. No monitor mode was changed.
+
+The display profile blocks peer copy, helper post, HDR, VRR, fullscreen, monitor loss, and any budget other than 60 or 120. Those are CPU checks. They are not physical HDR, VRR, fullscreen, borderless, or monitor-loss measurements.
 
 ## Timing review of `ea16e37`
 
 The previous trial timed repeated presentation of the final sharpened image separately from processing. Its deadline check counted only submission through present return. Keep the historical numbers below as component measurements. The revised trial records complete native and primary cycles and a separate 8.33 ms decision trial. See [timing definitions](docs/architecture.md#timing-the-owned-presenter).
 
-Linux Release passed 18/18 CTests. The Vulkan transport test also passed with synchronization validation on llvmpipe and SwiftShader individually. A test sink returned zero submit time but waited at least 1 ms. Both totals included that delay. A zero budget forced 21 native fallbacks and a generous budget admitted 21 sharpened frames. These checks run the real sharpening shader with a test sink and no display. Six Windows translation units cross-compiled with MinGW. Physical Windows timing for this revision remains pending.
+Linux Release passed 18/18 CTests. The Vulkan transport test also passed with synchronization validation on llvmpipe and SwiftShader individually. A test sink returned zero submit time but waited at least 1 ms. Both totals included that delay. A zero budget forced 21 native fallbacks and a generous budget admitted 21 sharpened frames. These checks run the real sharpening shader with a test sink and no display. Six Windows translation units cross-compiled with MinGW. The Windows full-cycle numbers for the later trial are in the `0e35c80` section above.
 
 ## Windows persistent swapchain
 

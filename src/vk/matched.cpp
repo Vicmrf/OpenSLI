@@ -1,13 +1,16 @@
 #include "paths.hpp"
+#include "../runtime/scene.hpp"
 #include <sstream>
 #include <stdexcept>
 
 namespace opensli {
 
-MatchedPresent measure_matched_present(const std::vector<uint32_t>& source, uint32_t width, uint32_t height, int frames) {
+MatchedPresent measure_matched_present(const std::vector<uint32_t>& source, uint32_t width, uint32_t height, int frames, int hz) {
     if (frames < 20 || frames > 60 || !width || !height || source.size() != static_cast<size_t>(width) * height) {
         throw std::runtime_error("bad matched present");
     }
+    double budget = 0;
+    if (!refresh_budget_ms(hz, budget)) throw std::runtime_error("refresh budget must be 60 or 120");
     PersistentSwapchain swap(width, height);
     auto present = [&](const std::vector<uint32_t>& pixels, const AdapterId& post_id) {
         if (swap.info().adapter_id != post_id)
@@ -15,13 +18,13 @@ MatchedPresent measure_matched_present(const std::vector<uint32_t>& source, uint
         swap.upload({pixels.data(), width, height, width});
         return swap.present();
     };
-    // A diagnostic 120 Hz budget. It does not imply a particular display mode.
-    MatchedPresent report = measure_cycles(source, width, height, frames, 1000.0 / 120.0, present);
+    MatchedPresent report = measure_cycles(source, width, height, frames, budget, present);
     report.helper_detail = std::to_string(report.adapters) + " Vulkan adapter(s), helper post and peer copy disabled";
     report.color = swap.info().color;
     report.mode = swap.info().mode;
     report.detail = "same static source and swapchain. Totals include upload and fence wait. Primary total also includes "
-                    "sharpen, readback and pixel checks. Budget trial is separate. No scanout or photon timing. " +
+                    "sharpen, readback and pixel checks. Budget trial is separate. refresh_hz " + std::to_string(hz) +
+                    ". No scanout or photon timing. " +
                     report.helper_detail;
     return report;
 }
@@ -53,6 +56,34 @@ std::string format_matched_present(const MatchedPresent& report) {
         << " fallback_after_post " << report.fallback_after_post
         << " native_late " << report.native_late << "\n"
         << report.detail << "\n";
+    return out.str();
+}
+
+MovingScene present_moving_scene(uint32_t width, uint32_t height, int frames, int hz) {
+    PersistentSwapchain swap(width, height);
+    auto present = [&](const std::vector<uint32_t>& pixels, const AdapterId& post_id) {
+        if (swap.info().adapter_id != post_id)
+            throw std::runtime_error("post and presentation adapters differ, single-device comparison unavailable");
+        if (pixels.size() != static_cast<size_t>(width) * height) throw std::runtime_error("moving frame size");
+        swap.upload({pixels.data(), width, height, width});
+        return swap.present();
+    };
+    MovingScene scene = measure_moving_scene(width, height, frames, hz, present);
+    scene.cycles.color = swap.info().color;
+    scene.cycles.mode = swap.info().mode;
+    scene.cycles.detail += " Presented on one swapchain. ";
+    scene.cycles.detail += scene.cycles.helper_detail;
+    return scene;
+}
+
+std::string format_moving_scene(const MovingScene& scene) {
+    std::ostringstream out;
+    out << "moving_hz " << scene.hz
+        << " identity_native " << scene.identity_native
+        << " identity_post_source " << scene.identity_post_source
+        << " chronological " << scene.chronological
+        << " order_ok " << (scene.order_ok ? "yes" : "no") << "\n"
+        << format_matched_present(scene.cycles);
     return out.str();
 }
 
