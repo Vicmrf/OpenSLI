@@ -331,7 +331,7 @@ void test_copy_window() {
                     state[slot] = 1;
                     id[slot] = seq;
                     ++busy;
-                    actual = std::max(actual, busy);
+                    actual = (std::max)(actual, busy);
                     expect(busy <= cap, "hard copy cap");
                 },
                 [&](uint32_t slot, uint32_t seq) {
@@ -343,7 +343,7 @@ void test_copy_window() {
                     state[slot] = 0;
                     --busy;
                 });
-            expect(!busy && next == count && peak == actual && peak == std::min(count, cap), "full drain");
+            expect(!busy && next == count && peak == actual && peak == (std::min)(count, cap), "full drain");
         }
     }
     uint32_t retired = 0;
