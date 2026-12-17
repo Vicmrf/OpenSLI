@@ -2,13 +2,17 @@
 
 **When does a second GPU save more time than it costs to move the pixels back?**
 
-OpenSLI is a C++17 and Vulkan experiment in split-frame rendering. Two GPUs trace different rows of the same scene. The program reassembles the frame on the primary GPU, checks it against a single-GPU reference and measures how long the entire operation took.
+OpenSLI is a C++17 and Vulkan experiment in split-frame rendering. Two GPUs trace different regions of the same scene. The program reassembles the frame on the primary GPU, checks it against a single-GPU reference and measures how long the entire operation took.
 
 ![Orbit, the benchmark scene with six reflective spheres above a tiled plane at sunset](docs/orbit.jpg)
 
 *Orbit, rendered by the included [Vulkan compute shader](src/orbit.comp).*
 
-## What v0.1.0 measures
+## Development checkout
+
+Open [OpenSLI.code-workspace](OpenSLI.code-workspace) in Cursor on `develop/presentation-runtime`. The earlier previews are integrated. Start with [progress](PROGRESS.md) and [build instructions](#rebuild-and-test). No earlier download is required. The runtime SDK and Orbit have separate development versions.
+
+## What Orbit measures
 
 | Question | Measurement |
 | --- | --- |
@@ -19,11 +23,24 @@ OpenSLI is a C++17 and Vulkan experiment in split-frame rendering. Two GPUs trac
 
 **Current status** · Linux software-device tests passed with Mesa llvmpipe and SwiftShader. On 17 December 2026 a Windows 11 machine enumerated one Vulkan device, an NVIDIA GeForce RTX 5090. `OpenSLI.exe --self-test` completed on that GPU. A second physical GPU was not visible, so there is still no two-GPU speedup measurement. The presentation runtime on `develop/presentation-runtime` is described in [PROGRESS.md](PROGRESS.md) and is not a v1.0 release.
 
-This is a standalone offscreen benchmark. It does not enable NVIDIA SLI, pool video memory or change how existing games render. OpenSLI is an independent project with no NVIDIA affiliation.
+The default benchmark runs offscreen. It does not enable NVIDIA SLI, pool video memory or change how existing games render. OpenSLI is an independent project with no NVIDIA affiliation.
 
 ## Presentation runtime
 
-`OpenSLI.exe` is still the offscreen benchmark. `opensli-runtime.exe`, built from this branch on Windows, can list devices, repeat the transport measurement, and present one owned frame. It does not capture other programs. See [the capability matrix](docs/capability-matrix.md).
+`OpenSLI.exe` runs the benchmark or the optional player. `opensli-runtime.exe`, built from this branch on Windows, can list devices, repeat the transport measurement, and present one owned frame. It does not capture other programs. See [the capability matrix](docs/capability-matrix.md).
+
+### Orbit player
+
+From the build output folder, try these on a single adapter.
+
+```powershell
+.\OpenSLI.exe --self-test --play post --scale 2 --sharpen --blend --audit --frames 5
+.\OpenSLI.exe --single --play solo --window --frames 300
+```
+
+Use `--play solo|sfr|afr|post|auto`. SFR divides one frame, AFR overlaps pairs of independent Orbit frames, and post runs a Vulkan filter on the helper. Auto compares 24 solo and split samples. It keeps solo unless the split improves median throughput by at least 5% without increasing p95. This short pilot is specific to Orbit. The filter accepts `--scale 2`, `--sharpen`, `--contrast`, `--denoise`, `--temporal` and `--blend`. Blend inserts a simple midpoint between real frames and can ghost. It does not estimate motion. Use `--audit` for a separate correctness run. Playback writes `timeline.csv` and a first image. Alternatively `--pipe` writes raw RGBA8 to stdout. Windows `--window` uses D3D12 and a CPU readback. There is no game capture.
+
+See [the policy guide](docs/experiments.md) for the five split policies and llama-bench comparisons. Use `--transport auto|staged|shared` for split rendering. The shared path imports one host allocation into two devices and checks the pixels. The explicit observation layer is exercised by `ctest -R observer -V` without global installation.
 
 ## Try it
 
@@ -83,11 +100,9 @@ Exit codes are 0 for completion, 1 for a fatal setup or argument error, 2 for a 
 ## How it works
 
 1. Two independent Vulkan devices receive the same scene parameters. The program dispatches independent compute workloads before waiting. Each shader traces up to five bounces through a procedural scene.
-2. The secondary renders the first k rows of every 20-row band into a compact buffer. The primary renders the remaining rows in place. This spreads nearby work across the image.
-3. The secondary copies to coherent host memory. The CPU copies those rows to mapped staging memory for the primary. Vulkan buffer copies place the rows into the final primary buffer. The primary may still compute during the CPU copy. All waits, submissions and composition are included. There is one frame in flight. No direct GPU peer transfer is assumed.
-4. A separate integrity test measures this host-staged path at 4 KiB, one quarter frame and a full frame. The effective rate includes software overhead. A small payload approximates submission and transfer latency.
-5. Calibration tries 5%, 10%, 20%, 30%, 40% and 50% secondary shares. The fastest passing split is held fixed for a fresh comparison. Six-frame blocks alternate which mode runs first and use matching animation ticks. Calibration uses one view. Retesting uses three separate reference images at ticks 0, 37 and 79.
-6. Each image check starts with cleared output buffers. At most 0.1% of pixels may exceed three levels in any RGB channel or have incorrect alpha. Mean absolute RGB error must be at most 0.25 on the 0–255 scale. Different drivers can round edge pixels differently. Inspect the BMP pair before interpreting marginal results.
+2. The default adaptive policy measures the compute and transfer costs and adjusts the contiguous pixel cut. For the earlier row partition choose `--strips --transport staged`.
+3. The helper returns its region via host memory. Compatible devices can share one allocation. Auto compares verified quarter-frame transfers. The full benchmark also checks 4 KiB and full-frame payloads.
+4. Calibration tries six splits. Matched trials alternate the first mode every six frames. RGB checks at ticks 0, 37 and 79 allow up to 0.1% outliers above three levels and at most 0.25 mean absolute error. Identity tags must match exactly.
 
 ## Rebuild and test
 

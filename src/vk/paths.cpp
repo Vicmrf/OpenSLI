@@ -299,7 +299,8 @@ TransportReport measure_transports() {
         PathMeasurement peer;
         peer.name = "peer";
         peer.same_adapter = same;
-        peer.supported = !same && report.devices[0].external_win32 && report.devices[same ? 0 : 1].external_win32;
+        // External handle support alone cannot establish peer access.
+        peer.supported = false;
         peer.detail = same ? "one physical device; direct peer copy was not attempted"
                            : "peer copy requires a passing integrity check before use";
         if (!same) peer.detail += "; integrity check is not implemented for this pair yet";
@@ -319,7 +320,10 @@ std::vector<uint32_t> render_primary_frame(uint32_t width, uint32_t height) {
     device.init(code);
     device.render(0, false, 0);
     device.wait();
-    return device.snapshot();
+    auto frame = device.snapshot();
+    if (invalidTags(frame, width, 0, Strips, 0)) throw std::runtime_error("invalid Orbit frame");
+    for (auto& px : frame) px |= 0xff000000u;
+    return frame;
 }
 
 std::string format_transport_report(const TransportReport& report) {

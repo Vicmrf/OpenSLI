@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(OpenSLI VERSION 0.1.0 LANGUAGES CXX)
+project(OpenSLI VERSION 0.3.0 LANGUAGES CXX)
 
 find_package(Vulkan QUIET)
 set(OPENSLI_VULKAN_LIB "")
@@ -50,6 +50,7 @@ set_target_properties(OpenSLI PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${OUT}")
 add_custom_target(scene ALL
     COMMAND ${CMAKE_COMMAND} -E make_directory "${OUT}"
     COMMAND "${GLSLANG}" -V "${CMAKE_CURRENT_SOURCE_DIR}/src/orbit.comp" -o "${OUT}/orbit.spv"
+    COMMAND "${GLSLANG}" -V "${CMAKE_CURRENT_SOURCE_DIR}/src/post.comp" -o "${OUT}/post.spv"
     VERBATIM)
 add_dependencies(OpenSLI scene)
 enable_testing()
@@ -135,4 +136,41 @@ if(Python3_FOUND)
     add_test(NAME presentation_policy_py
         COMMAND ${Python3_EXECUTABLE} -m unittest discover -s "${CMAKE_CURRENT_SOURCE_DIR}/experimental" -v)
     set_tests_properties(presentation_policy_py PROPERTIES LABELS cpu)
+endif()
+
+foreach(mode IN ITEMS adaptive fixed-pixels strips gvulkan link-columns)
+    add_test(NAME audit_${mode} COMMAND OpenSLI --self-test --${mode} --audit
+             WORKING_DIRECTORY "$<TARGET_FILE_DIR:OpenSLI>")
+endforeach()
+set_tests_properties(split_frame audit_adaptive audit_fixed-pixels audit_strips audit_gvulkan audit_link-columns PROPERTIES RUN_SERIAL TRUE)
+add_library(observe SHARED layer/observe.cpp)
+target_compile_features(observe PRIVATE cxx_std_17)
+target_include_directories(observe PRIVATE $<TARGET_PROPERTY:Vulkan::Vulkan,INTERFACE_INCLUDE_DIRECTORIES>)
+set_target_properties(observe PROPERTIES PREFIX "" CXX_VISIBILITY_PRESET hidden
+    LIBRARY_OUTPUT_DIRECTORY "${OUT}/layers" RUNTIME_OUTPUT_DIRECTORY "${OUT}/layers")
+if(MINGW)
+    target_link_options(observe PRIVATE -static)
+endif()
+file(GENERATE OUTPUT "${OUT}/layers/observe.json" INPUT "${CMAKE_CURRENT_SOURCE_DIR}/layer/observe.json.in")
+add_test(NAME observer COMMAND OpenSLI --self-test --transport staged WORKING_DIRECTORY "$<TARGET_FILE_DIR:OpenSLI>")
+set_tests_properties(observer PROPERTIES RUN_SERIAL TRUE ENVIRONMENT
+   "VK_LAYER_PATH=${OUT}/layers;VK_INSTANCE_LAYERS=VK_LAYER_OPENSLI_observe"
+   PASS_REGULAR_EXPRESSION "OpenSLI observe dispatch=[1-9][0-9]*")
+
+if(WIN32)
+    target_link_libraries(OpenSLI PRIVATE d3d12 dxgi user32)
+endif()
+foreach(mode IN ITEMS solo afr sfr post auto)
+    add_test(NAME play_${mode} COMMAND OpenSLI --self-test --play ${mode} --frames 5 --audit
+        --blend --temporal --contrast --denoise --sharpen --scale 2
+        WORKING_DIRECTORY "$<TARGET_FILE_DIR:OpenSLI>")
+    set_tests_properties(play_${mode} PROPERTIES RUN_SERIAL TRUE)
+endforeach()
+
+set_tests_properties(observer audit_adaptive audit_fixed-pixels audit_strips audit_gvulkan
+    audit_link-columns play_solo play_afr play_sfr play_post play_auto PROPERTIES LABELS gpu)
+if(Python3_FOUND)
+    add_test(NAME ai_bench_py
+        COMMAND ${Python3_EXECUTABLE} -m unittest discover -s "${CMAKE_CURRENT_SOURCE_DIR}/tools" -v)
+    set_tests_properties(ai_bench_py PROPERTIES LABELS cpu)
 endif()

@@ -1,0 +1,12 @@
+{
+  "folders": [
+    { "name": "OpenSLI", "path": "." }
+  ],
+  "settings": {
+    "search.exclude": {
+      "**/build*/**": true,
+      "**/results/**": true,
+      "**/third_party/Vulkan-Headers/**": true
+    }
+  }
+}

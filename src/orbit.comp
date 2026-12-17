@@ -3,7 +3,7 @@
 // The guest writes a compact rectangle. The host dispatch writes in place.
 layout(local_size_x=8,local_size_y=8) in;
 layout(set=0,binding=0,std430) writeonly buffer Image { uint px[]; };
-layout(push_constant) uniform Params { uint w,h,k,guest,tick,spp; } p;
+layout(push_constant) uniform Params { uint w,h,k,guest,tick,spp,linear; } p;
 const float INF=10000.;
 const vec3 light=vec3(.56,.47,-.68);
 float tm;
@@ -92,9 +92,30 @@ vec3 trace(vec3 rd) {
 }
 void main(){
     uint x=gl_GlobalInvocationID.x, j=gl_GlobalInvocationID.y;
-    uint span=p.guest!=0?p.k:20-p.k;
-    if(x>=p.w || j>=p.h/20*span) return;
-    uint y=j/span*20+j%span+(p.guest!=0?0:p.k);
+    if(x>=p.w)return;
+    uint y;
+    uint dst=j*p.w+x;
+    if(p.linear==2){
+        uint right=p.k/p.h;
+        uint stride=p.guest!=0?right:p.w-right;
+        if(x>=stride||j>=p.h)return;
+        y=j;
+        if(p.guest!=0){
+            dst=j*right+x;
+            x+=p.w-right;
+        }
+    }else if(p.linear!=0){
+        // Keep original full-image coordinates even for a cut inside a row.
+        uint local=j*p.w+x;
+        if(local>=(p.guest!=0?p.k:p.w*p.h-p.k))return;
+        uint absolute=local+(p.guest!=0?0:p.k);
+        x=absolute%p.w;
+        y=absolute/p.w;
+    }else{
+        uint span=p.guest!=0?p.k:20-p.k;
+        if(j>=p.h/20*span)return;
+        y=j/span*20+j%span+(p.guest!=0?0:p.k);
+    }
     tm=float(p.tick)*.042;
     ball[0]=vec4(-.42,1.22+.085*sin(tm),-.46,1.03);
     ball[1]=vec4(1.08,.54,.06,.54);
@@ -113,5 +134,7 @@ void main(){
     }
     c/=float(p.spp);
     c=pow(c/(c+.79),vec3(.454545));
-    px[(p.guest!=0?j:y)*p.w+x]=packUnorm4x8(vec4(c,1.));
+    // Alpha is free in this opaque scene. Zero marks poison, 255 marks solo.
+    uint tag=p.k==0 && p.linear==0?255u:1u+p.tick%127u+127u*p.guest;
+    px[p.guest!=0?dst:y*p.w+x]=packUnorm4x8(vec4(c,0.))|(tag<<24);
 }

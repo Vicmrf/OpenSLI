@@ -1,10 +1,10 @@
 # Capability matrix
 
-Status was recorded on 17 December 2026 from the local Windows 11 machine. The only Vulkan device was an NVIDIA GeForce RTX 5090, 32187 MiB local heap, API 1.4. No second physical GPU was visible. Figures below are single measured runs, not a claim that another machine will match them.
+Original Windows evidence was recorded on 17 December 2026 from the local Windows 11 machine. The only Vulkan device was an NVIDIA GeForce RTX 5090, 32187 MiB local heap, API 1.4. No second physical GPU was visible. Figures below are single measured runs, not a claim that another machine will match them.
 
 | Capability | State | Evidence |
 | --- | --- | --- |
-| Orbit v0.1 split benchmark | Kept | `ctest` `split_frame` and `logic` passed. `--self-test` on this 5090: solo median 0.079 ms, 5% split median 0.349 ms, 320x180, 1 sample. Same adapter, so the split is a functional test and is slower. |
+| Orbit v0.1 split benchmark | Now --strips --transport staged | `ctest` `split_frame` and `logic` passed. `--self-test` on this 5090: solo median 0.079 ms, 5% split median 0.349 ms, 320x180, 1 sample. Same adapter, so the split is a functional test and is slower. |
 | Presentation admission policy | Ported from `experimental/presentation_policy.py` | Python unittest and `RuntimeTests` passed. Cold start, full queue, deadline, reset, and an unsupported path all fail closed. |
 | Per-path percentiles | Implemented | Transfer, processing, and composition keep separate 95th percentiles. Admission still uses their sum, matching the Python reference. |
 | Fence-safe slot reuse | Implemented | `FramePool` tests: a slot is not reused until signaled, and a reset epoch cannot present an old slot. |
@@ -15,7 +15,9 @@ Status was recorded on 17 December 2026 from the local Windows 11 machine. The o
 | Presentation of an owned frame | Measured | Orbit frame at 320x180 copied into a mailbox swapchain. Present-call median 0.2261 ms over 3 frames. This is not input-to-photon latency. |
 | HDR10 | Detected only | The presented frame stayed `srgb8`. HDR is selected only when the caller asks for an HDR surface and the frame is HDR. |
 | Secondary presents | Fallback | With one device the owner is the primary. The policy still prefers a secondary when that device can present. |
-| Spatial upscale | CPU | Catmull-Rom in `src/runtime/upscale.hpp`, covered by `RuntimeTests` and `opensli_upscale_rgba8`. No GPU upscale shader in this build. |
+| Spatial upscale | CPU and Vulkan | SDK Catmull-Rom plus 2× bilinear in `src/post.comp`. Linux software tests exercise the GPU code path. |
+| Orbit player | Tested on software Vulkan | Solo, SFR, AFR, post, auto. Diagnostic midpoint blending can ghost. D3D12 playback requires Windows validation. |
+| Observer | Opt-in | Vulkan command counters, no capture or rewriting. |
 | Interpolation | CPU, tagged generated | `interpolate_frames` reproduces the endpoints and moves a sprite. Callers must set `generated`. This is not a game-wide frame generator. |
 | D3D12 | Measured | Hardware device `NVIDIA GeForce RTX 5090`, 256-byte copy matched. |
 | Heterogeneous classification | Partial | Vendor, discrete/integrated/cpu, and hardware-versus-software are reported. Only NVIDIA discrete was present. |

@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-The Orbit 0.1 benchmark is unchanged. This branch adds the presentation runtime around it.
+The 0.1 row splitter is available with `--strips --transport staged`. The development branch now includes the Orbit 0.3 preview and the separate presentation runtime.
+
+- Restore the v0.2 adaptive and column experiments, local AI comparison tools and regression tests.
+- Add shared host import checks, transfer probes, ordered playback, Vulkan filters, a Windows display experiment and an explicit observation layer.
+- Make the project discoverable from a relative Cursor workspace. Use the installed Visual Studio generator in CI.
 
 - Port the Python deadline policy to C++17, with per-path percentiles, epoch reset, and fence-safe slot reuse.
 - Select transport only after integrity checks. Peer copy is refused on a single physical device.

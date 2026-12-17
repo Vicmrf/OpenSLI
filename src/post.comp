@@ -1,0 +1,45 @@
+#version 450
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0,std430) buffer Surface { uint pixel[]; };
+// Input and previous real frames follow the full-size output in the same buffer.
+layout(push_constant) uniform Options { uint w,h,scale,flags,first,tick,unused; } p;
+uint base;
+vec3 sampleAt(ivec2 xy){
+    uvec2 q=uvec2(clamp(xy,ivec2(0),ivec2(p.w-1,p.h-1)));
+    uint pos=base+q.y*p.w+q.x;
+    vec3 cur=unpackUnorm4x8(pixel[pos]).rgb;
+    if(p.first==0 && (p.flags&12u)!=0){
+        vec3 prev=unpackUnorm4x8(pixel[pos+p.w*p.h]).rgb;
+        if((p.flags&8u)!=0)return (cur+prev)*.5;
+        // Conservative temporal smoothing in display space. Reject large changes.
+        if(length(prev-cur)<.075)cur=mix(cur,prev,.25);
+    }
+    return cur;
+}
+vec3 filtered(ivec2 q){
+    vec3 c=sampleAt(q);
+    if((p.flags&3u)!=0){
+        vec3 near=(sampleAt(q+ivec2(1,0))+sampleAt(q-ivec2(1,0))+
+                   sampleAt(q+ivec2(0,1))+sampleAt(q-ivec2(0,1)))*.25;
+        if((p.flags&2u)!=0)c=mix(c,near,.5*(1.-smoothstep(.025,.20,length(near-c))));
+        if((p.flags&1u)!=0)c+=.35*(c-near);
+    }
+    return clamp(c,0.,1.);
+}
+void main(){
+    uvec2 xy=gl_GlobalInvocationID.xy;
+    uvec2 extent=uvec2(p.w,p.h)*p.scale;
+    if(any(greaterThanEqual(xy,extent)))return;
+    base=extent.x*extent.y;
+    vec2 uv=(vec2(xy)+.5)/float(p.scale)-.5;
+    ivec2 q=ivec2(floor(uv));
+    vec3 c=filtered(q);
+    if(p.scale>1){
+        vec2 a=fract(uv);
+        c=mix(mix(c,filtered(q+ivec2(1,0)),a.x),
+              mix(filtered(q+ivec2(0,1)),filtered(q+ivec2(1,1)),a.x),a.y);
+    }
+    if((p.flags&16u)!=0)c=c*c*(3.-2.*c);
+    uint tag=1u+p.tick%127u+(((p.flags&8u)!=0)?127u:0u);
+    pixel[xy.y*extent.x+xy.x]=packUnorm4x8(vec4(c,0.))|(tag<<24);
+}

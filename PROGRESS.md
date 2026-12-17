@@ -4,7 +4,9 @@ Branch: `develop/presentation-runtime`. Do not merge to `main` or tag v1.0 from 
 
 ## Provenance
 
-No local v0.2 or v0.3 OpenSLI archive was found. `C:\Users\victo\Downloads\OpenSLI-v0.1.0-Windows-x64.zip` is the 0.1 package. The develop branch already contained `AGENTS.md` and `experimental/presentation_policy.py`. Those files were kept and the Python policy was ported. Source files matched the branch aside from the zip README's line endings and distribution wording; the git README was kept.
+The initial Windows checkout had only the 0.1 package. The v0.2 preview and v0.3 working source have since been recovered and integrated here. **No preview ZIP is required.** Open `OpenSLI.code-workspace` from this checkout in Cursor. Check `git status -sb` before editing. The player is in `src/player.hpp`, the GPU filter in `src/post.comp`, and the scheduling reference and runtime in `experimental/` and `src/runtime/`.
+
+The 20 source and project files inside the v0.2 preview ZIP matched the preview working tree byte for byte. ZIP SHA-256 was `3e078432e111cf28654731b7c46001cf89b2f6ebf321dbd0dfc0b9c5a817cb3a`. Orbit changes were compared with main at `3acc021` and combined with development commit `73f44da`. The v0.3 source came from the continued working tree. No preview binaries or local machine paths are required.
 
 ## Build
 
@@ -18,7 +20,7 @@ ctest --test-dir build -C Release --output-on-failure
 
 Run GPU tools from `build\bin\Release` so `orbit.spv` is beside them.
 
-## Last local results
+## Original Windows results before integration
 
 Date: 17 December 2026. One Vulkan device: NVIDIA GeForce RTX 5090, 32187 MiB, API 1.4. No Radeon iGPU and no RTX 5080 were enumerated. Cable class was not detected. Input-to-photon and power were not instrumented.
 
@@ -43,11 +45,15 @@ Final local `ctest -C Release`: 6/6 passed (`split_frame`, `logic`, `runtime`, `
 
 These numbers are one machine and one or two runs. They are not a two-GPU speedup.
 
+## Integration checks
+
+On Linux the original runtime passed 4/4 CTests and 6/6 Python policy cases. With the preview changes, 16/16 CTests passed and five playback modes passed in both software-adapter orders with synchronization validation, RGB audit and exact output lengths. Mesa llvmpipe and SwiftShader exercise code paths only. The Windows CI job now uses the installed Visual Studio generator.
+
 ## Not done
 
 - Second physical GPU, USB4, and OCuLink comparison
 - Peer-copy integrity check
-- GPU compute upscaler (CPU Catmull-Rom is tested)
+- Physical validation of the GPU upscaler and Windows playback window
 - Capturing another process, or an implicit Vulkan layer
 - A llama.cpp timing run (no model is configured)
 - Tagging or merging v1.0

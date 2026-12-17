@@ -15,3 +15,7 @@ __pycache__/
 *.pyc
 third_party/Vulkan-Headers/include/vulkan/*.hpp
 third_party/Vulkan-Headers/include/vulkan/*.cppm
+
+/layers/
+*.dll
+*.so
