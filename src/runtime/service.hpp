@@ -43,6 +43,12 @@ public:
     void cancel() { cancelled_ = true; }
     bool cancelled() const { return cancelled_; }
 
+    // Model capacity is resident storage. begin_frame renews time only.
+    void set_model_capacity(uint64_t bytes) { model_bytes_ = bytes; }
+    uint64_t model_capacity() const { return model_bytes_; }
+    uint64_t resident_bytes() const { return resident_; }
+    void release_resident(uint64_t bytes) { resident_ = bytes >= resident_ ? 0 : resident_ - bytes; }
+
     AdmitCode push(const Task& task) {
         if (cancelled_) return AdmitCode::Cancelled;
         if (!std::isfinite(task.estimate_ms) || task.estimate_ms < 0) throw std::invalid_argument("invalid task");
@@ -61,13 +67,15 @@ public:
         }
         if (infer_.empty()) return AdmitCode::Yield;
         const Task& task = infer_.front();
-        if (used_ms_ + task.estimate_ms > budget_.frame_ms || task.bytes > budget_.bytes - used_bytes_) {
-            return AdmitCode::OverBudget;
-        }
+        const bool time_over = used_ms_ + task.estimate_ms > budget_.frame_ms;
+        const bool frame_over = used_bytes_ > budget_.bytes || task.bytes > budget_.bytes - used_bytes_;
+        const bool model_over = resident_ > model_bytes_ || task.bytes > model_bytes_ - resident_;
+        if (time_over || frame_over || model_over) return AdmitCode::OverBudget;
         out = task;
         infer_.pop_front();
         used_ms_ += task.estimate_ms;
         used_bytes_ += task.bytes;
+        resident_ += task.bytes;
         return AdmitCode::Ok;
     }
 
@@ -75,6 +83,8 @@ private:
     Budget budget_;
     double used_ms_ = 0;
     uint64_t used_bytes_ = 0;
+    uint64_t model_bytes_ = UINT64_MAX;
+    uint64_t resident_ = 0;
     bool cancelled_ = false;
     std::deque<Task> present_;
     std::deque<Task> infer_;

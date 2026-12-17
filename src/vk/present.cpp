@@ -554,8 +554,7 @@ ResizeReport measure_resize_recovery() {
             swap.reset(new PersistentSwapchain(static_cast<uint32_t>(width), static_cast<uint32_t>(height)));
             ++report.swapchains;
         }
-        if (scene_frame_matches(pixels, index, static_cast<uint32_t>(width), static_cast<uint32_t>(height))) ++report.identity;
-        order.observe(index);
+        accept_scene_frame(pixels, static_cast<uint32_t>(width), static_cast<uint32_t>(height), order, report.identity);
         const auto began = std::chrono::steady_clock::now();
         swap->upload({pixels.data(), static_cast<uint32_t>(width), static_cast<uint32_t>(height), static_cast<uint32_t>(width)});
         const double call = swap->present();

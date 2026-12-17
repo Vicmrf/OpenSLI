@@ -28,6 +28,24 @@ inline bool scene_frame_matches(const std::vector<uint32_t>& image, int index, u
     return !expected.empty() && image == expected;
 }
 
+// Recover the index from the marker pixel. A missing marker, a second marker,
+// or a marker whose position does not match its stored index is rejected.
+inline int scene_marker_index(const std::vector<uint32_t>& image, uint32_t width, uint32_t height) {
+    if (width == 0 || height == 0 || image.size() != static_cast<size_t>(width) * height) return -1;
+    int found = -1;
+    for (uint32_t y = 0; y < height; ++y) {
+        for (uint32_t x = 0; x < width; ++x) {
+            const uint32_t pixel = image[static_cast<size_t>(y) * width + x];
+            if (pixel == 0xff101418u) continue;
+            if (found >= 0 || (pixel >> 24) != 0xffu) return -1;
+            const uint32_t index = pixel & 0x00ffffffu;
+            if (x != index % width || y != (index / width) % height) return -1;
+            found = static_cast<int>(index);
+        }
+    }
+    return found;
+}
+
 struct FrameOrder {
     int last = -1;
     int accepted = 0;
@@ -40,6 +58,22 @@ struct FrameOrder {
         }
     }
 };
+
+// Identity counts a buffer only after its marker index matches every pixel
+// and that recovered index is the next frame. The caller does not pass the index.
+inline bool accept_scene_frame(const std::vector<uint32_t>& image, uint32_t width, uint32_t height,
+                               FrameOrder& order, int& identity) {
+    const int found = scene_marker_index(image, width, height);
+    if (found < 0 || !scene_frame_matches(image, found, width, height)) {
+        order.ok = false;
+        return false;
+    }
+    const int before = order.accepted;
+    order.observe(found);
+    if (!order.ok || order.accepted != before + 1) return false;
+    ++identity;
+    return true;
+}
 
 enum class ProfileBlock { Allow, Peer, Helper, Hdr, Vrr, Refresh, Fullscreen, Monitor };
 

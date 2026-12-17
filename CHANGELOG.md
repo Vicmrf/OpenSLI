@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Recover moving-scene identity from the marker pixel and reject a repeated, skipped, duplicated, or misplaced frame.
+- Check SDR motion limits, HUD edges, depth ramps, overlay bounds, and screenshot size. Keep monitor loss fail-closed.
+- Track inference residency separately from the frame-time budget. Refuse ComfyUI workflow submission.
+- Reject a reused worker nonce, a timed-out gap, and an old epoch after disconnect. Keep discovery off and require a measured offload advantage.
 - Add a repeatable moving scene, 60 and 120 Hz deadline budgets, chronological frame checks, and swapchain resize recovery that clears frame history.
 - Fail closed for peer copy, helper post, HDR, VRR, fullscreen and monitor loss. Those blocks are not physical measurements.
 - Measure each primary sharpen through its own presentation fence and compare full cycles with native upload on the same Vulkan device. Add a separate 8.33 ms budget trial and label the scripted check.

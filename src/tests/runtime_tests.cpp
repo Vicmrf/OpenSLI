@@ -2,6 +2,8 @@
 #include "../net/protocol.hpp"
 #include "../runtime/frame_gate.hpp"
 #include "../runtime/scene.hpp"
+#include "../runtime/compat.hpp"
+#include "../net/session.hpp"
 #include "../vk/present.hpp"
 #include "../runtime/present_loop.hpp"
 #include "../runtime/frame_pool.hpp"
@@ -12,6 +14,7 @@
 #include "../transport/probe.hpp"
 #include "../transport/window.hpp"
 #include "../transport/select.hpp"
+#include "../service/process.hpp"
 #ifdef _WIN32
 #include "../manage/http.hpp"
 #include "../service/process.hpp"
@@ -604,6 +607,102 @@ void test_scene_and_profile() {
     expect(allow_display_path(false, false, false, false, false, false, 120) == ProfileBlock::Allow, "120 Hz sdr budget is allowed");
     expect(std::string(profile_reason(ProfileBlock::Peer)) == "peer copy stays disabled", "peer reason");
     expect(std::string(profile_reason(ProfileBlock::Helper)) == "helper post needs a second physical gpu", "helper reason");
+
+    FrameOrder recovered;
+    int identity = 0;
+    expect(accept_scene_frame(moving_scene_frame(0, 4, 3), 4, 3, recovered, identity), "recovered index 0");
+    expect(accept_scene_frame(moving_scene_frame(1, 4, 3), 4, 3, recovered, identity), "recovered index 1");
+    expect(accept_scene_frame(moving_scene_frame(2, 4, 3), 4, 3, recovered, identity), "recovered index 2");
+    expect(identity == 3 && recovered.ok && recovered.accepted == 3, "identity follows the marker");
+    expect(!accept_scene_frame(moving_scene_frame(2, 4, 3), 4, 3, recovered, identity) && identity == 3 && !recovered.ok,
+           "a repeated frame fails chronological validation");
+    FrameOrder swapped;
+    int swapped_identity = 0;
+    expect(!accept_scene_frame(moving_scene_frame(1, 4, 3), 4, 3, swapped, swapped_identity) && swapped_identity == 0,
+           "a skipped index is not chronological");
+    auto broken = moving_scene_frame(1, 4, 3);
+    broken[0] = 0xff000001u;
+    expect(scene_marker_index(broken, 4, 3) < 0, "two markers are rejected");
+    auto misplaced = moving_scene_frame(0, 4, 3);
+    misplaced[0] = 0xff101418u;
+    misplaced[1] = 0xff000000u;
+    expect(scene_marker_index(misplaced, 4, 3) < 0, "a marker in the wrong pixel is rejected");
+}
+
+void test_display_compat() {
+    const uint16_t ramp[] = {1, 2, 4};
+    const uint16_t reversed[] = {4, 2, 1};
+    const uint16_t empty[] = {0, 0, 0};
+    expect(depth_ramp_ok(ramp, 3) && !depth_ramp_ok(reversed, 3) && !depth_ramp_ok(empty, 3), "depth is nearer to farther");
+    int16_t dx[4] = {kMotionHud, 16, 0, 0};
+    int16_t dy[4] = {0, 0, 0, 0};
+    expect(hud_edge_count(dx, 2, 2) == 1, "one HUD edge");
+    int16_t solid[4] = {kMotionHud, kMotionHud, kMotionHud, kMotionHud};
+    expect(hud_edge_count(solid, 2, 2) == 0, "solid HUD has no edge");
+    CompatPlanes planes;
+    planes.width = 2;
+    planes.height = 2;
+    planes.motion_dx = dx;
+    planes.motion_dy = dy;
+    const uint16_t depth[4] = {1, 2, 3, 4};
+    planes.depth = depth;
+    expect(check_planes(planes) == CompatFault::Ok, "sdr planes pass");
+    planes.color = ColorSpace::Hdr10;
+    expect(check_planes(planes) == CompatFault::Color, "hdr color is refused");
+    planes.color = ColorSpace::Srgb8;
+    dy[0] = 1;
+    expect(check_planes(planes) == CompatFault::Hud, "HUD sentinel requires zero dy");
+    dy[0] = 0;
+    dx[1] = 5000;
+    expect(check_planes(planes) == CompatFault::Motion, "motion beyond 256 pixels is refused");
+    dx[1] = 16;
+    planes.overlay = true;
+    planes.overlay_w = 3;
+    planes.overlay_h = 1;
+    expect(check_planes(planes) == CompatFault::Overlay, "overlay outside the frame is refused");
+    planes.overlay = false;
+    planes.want_screenshot = true;
+    planes.shot_w = 1;
+    planes.shot_h = 2;
+    expect(check_planes(planes) == CompatFault::Screenshot, "screenshot size must match");
+    planes.shot_w = 2;
+    std::vector<uint32_t> shot;
+    const auto image = moving_scene_frame(0, 2, 2);
+    expect(check_planes(planes) == CompatFault::Ok && copy_screenshot(image, 2, 2, shot) && shot == image, "screenshot copies the frame");
+    expect(!resume_after_monitor_loss() && history_reset_required(true, false) && history_reset_required(false, true) &&
+           !history_reset_required(false, false), "monitor loss stays blocked and cuts reset history");
+}
+
+void test_workload_and_session() {
+    ServiceQueue queue(Budget{100.0, 100000});
+    queue.set_model_capacity(1000);
+    expect(queue.push(Task{JobClass::Presentation, 50, 1, 1}) == AdmitCode::Ok, "present under pressure");
+    expect(queue.push(Task{JobClass::Inference, 0.1, 800, 2}) == AdmitCode::Ok, "small inference");
+    Task task;
+    expect(queue.next(task) == AdmitCode::Ok && task.id == 1, "presentation still runs first");
+    expect(queue.next(task) == AdmitCode::Ok && task.id == 2 && queue.resident_bytes() == 800, "model bytes accumulate");
+    expect(queue.push(Task{JobClass::Inference, 0.1, 300, 3}) == AdmitCode::Ok, "queue the overflowing chunk");
+    expect(queue.next(task) == AdmitCode::OverBudget && queue.resident_bytes() == 800, "capacity is separate from the time budget");
+    queue.release_resident(800);
+    queue.begin_frame({100, 100000});
+    expect(queue.resident_bytes() == 0 && queue.next(task) == AdmitCode::Ok && task.id == 3, "released capacity accepts the chunk");
+    expect(reject_comfy_workflow().error.find("not enabled") != std::string::npos, "workflow submit stays disabled");
+
+    WorkerSession session(10);
+    expect(session.discover() == SessionFault::Discovery && !session.discovery_enabled(), "discovery stays off");
+    expect(session.accept(1, 0, 0) == SessionFault::Ok, "first nonce");
+    expect(session.accept(1, 0, 1) == SessionFault::Replay, "replay is rejected");
+    expect(session.accept(2, 0, 20) == SessionFault::Timeout, "gap past the timeout expires");
+    expect(session.accept(2, 0, 5) == SessionFault::Ok, "a later nonce inside the timeout is accepted");
+    session.set_inflight(2);
+    session.disconnect();
+    expect(session.epoch() == 1 && session.inflight() == 0, "disconnect drops in-flight work");
+    expect(session.accept(3, 0, 6) == SessionFault::Expired, "old epoch cannot resume");
+    expect(session.accept(2, 1, 6) == SessionFault::Replay, "disconnect does not reuse a nonce");
+    expect(session.accept(4, 1, 6) == SessionFault::Ok, "new epoch continues with a fresh nonce");
+    expect(!offload_has_advantage(10, 10) && !offload_has_advantage(10, 10.4) && offload_has_advantage(10, 10.5),
+           "offload needs a measured 5 percent advantage");
+    expect(!offload_has_advantage(0, 10), "missing remote time stays local");
 }
 
 void test_transport_choice() {
@@ -639,6 +738,8 @@ int main() {
         test_frame_gate();
         test_present_loop();
         test_scene_and_profile();
+        test_display_compat();
+        test_workload_and_session();
         test_copy_window();
         test_transport_probe();
         test_transport_choice();

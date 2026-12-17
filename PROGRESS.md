@@ -4,7 +4,24 @@ Branch: `develop/presentation-runtime`. Do not merge to `main` or tag v1.0 from 
 
 ## Current work
 
-Follow [the roadmap](ROADMAP.md). The moving-scene, 60/120 deadline and resize checks below are recorded. Next software work is depth, motion, HUD, color, screenshots and overlays. Helper post, a second display and peer DMA still require physical validation.
+Follow [the roadmap](ROADMAP.md). Marker identity, plane checks, model residency, and session replay are tested. Encrypted worker transport is the next software task. Helper post, a second display, and peer DMA still require physical validation.
+
+## Marker identity
+
+The previous moving-scene counters advanced with the loop index. A repeated or swapped buffer could still increment them. Identity now reads the marker pixel. A missing marker, a second marker, a marker in the wrong pixel, a repeated index, or a skipped index fails the CPU check and does not increase the identity count.
+
+Date: 17 December 2026. `build-cursor` Release on the same RTX 5090. CTest passed 20/20 in 22.86 seconds. `opensli-runtime --pace` exited 0. Both moving scenes reported identity 20/20, chronological 40, and order intact. Resize recovery still presented 4 frames on 2 swapchains, with the repeated id bypassed and history cleared. This run's moving-scene totals, recovered from the marker, were:
+
+| Budget | Native total median / p95 / p99 (ms) | Primary total median / p95 / p99 (ms) | On time |
+| --- | --- | --- | --- |
+| 16.6667 ms | 0.200550 / 0.427200 / 0.506500 | 0.459500 / 0.485200 / 0.562500 | 20 |
+| 8.33333 ms | 0.171000 / 0.425200 / 0.501200 | 0.470300 / 0.723900 / 0.733000 | 20 |
+
+The CPU plane check accepts an SDR motion field inside 256 pixels, counts a HUD edge, and requires a nearer-to-farther depth ramp. HDR color, a HUD sentinel with nonzero dy, an overlay outside the frame, and a screenshot of the wrong size are refused. Monitor loss does not resume. These are not physical HDR, VRR, fullscreen, or monitor-loss measurements.
+
+Inference residency stays occupied after the frame clock renews. A chunk that fits the time budget and exceeds model capacity stays queued. Presentation is still selected first. `reject_comfy_workflow` does not send a workflow. llama.cpp remains unconfigured without a model.
+
+A worker session rejects a reused nonce, a gap past its timeout, and the old epoch after disconnect. Discovery stays off. Offload stays local unless the local p95 is at least 5% above a measured remote p95. No encrypted transport and no engine-pass speedup were measured.
 
 ## Full cycles at `0e35c80`
 

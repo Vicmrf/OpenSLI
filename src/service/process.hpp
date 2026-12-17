@@ -23,4 +23,11 @@ ProcessResult run_bounded(const std::wstring& executable, const std::wstring& co
 ProcessResult run_llama(const LlamaRequest& request);
 ProcessResult probe_comfy(const std::string& base_url, int timeout_ms);
 
+// A workflow body is not submitted. The probe above is a loopback GET only.
+inline ProcessResult reject_comfy_workflow() {
+    ProcessResult result;
+    result.error = "ComfyUI workflow submit is not enabled";
+    return result;
+}
+
 }  // namespace opensli

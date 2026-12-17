@@ -366,8 +366,7 @@ MovingScene measure_moving_scene(uint32_t width, uint32_t height, int frames, in
     Scheduler scheduler(2, 1.0);
     for (int i = 0; i < frames; ++i) {
         const auto image = frame_at(i);
-        ++scene.identity_native;
-        native_order.observe(i);
+        accept_scene_frame(image, width, height, native_order, scene.identity_native);
         const auto start = Clock::now();
         present(image, id);
         const auto end = Clock::now();
@@ -375,8 +374,7 @@ MovingScene measure_moving_scene(uint32_t width, uint32_t height, int frames, in
     }
     for (int i = 0; i < frames; ++i) {
         const auto image = frame_at(i);
-        ++scene.identity_post_source;
-        post_order.observe(i);
+        accept_scene_frame(image, width, height, post_order, scene.identity_post_source);
         const auto start = Clock::now();
         const auto posted = sharpen(image);
         const auto ready = Clock::now();
@@ -418,7 +416,7 @@ MovingScene measure_moving_scene(uint32_t width, uint32_t height, int frames, in
     scene.cycles.helper_post = false;
     scene.cycles.helper_detail = std::to_string(adapters.size()) +
                                  " Vulkan adapter(s), helper post and peer copy disabled";
-    scene.cycles.detail = "repeatable moving scene. Native and primary use the same frame index. "
+    scene.cycles.detail = "repeatable moving scene. Identity and order come from the marker pixel, not the loop index. "
                           "Totals include upload and the presentation fence. Primary also includes sharpen and readback. "
                           "refresh_hz " + std::to_string(hz) + ". No scanout or photon timing.";
     return scene;
