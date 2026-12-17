@@ -17,17 +17,17 @@ OpenSLI is a C++17 and Vulkan experiment in split-frame rendering. Two GPUs trac
 | Does the image still match? | Compare three animation frames with the primary-only render and count pixel differences. |
 | Is the split consistently faster? | Compare median and 95th-percentile frame times over the same sequence. |
 
-**Current status** · The Linux tests passed with Mesa llvmpipe and SwiftShader, two software Vulkan implementations. The Windows binary is cross-compiled and unsigned. Windows execution and performance on two physical GPUs still need independent testing.
+**Current status** · The Linux tests passed with Mesa llvmpipe and SwiftShader, two software Vulkan implementations. This repository distributes source code. Windows execution and performance on two physical GPUs still need independent testing.
 
 This is a standalone offscreen benchmark. It does not enable NVIDIA SLI, pool video memory or change how existing games render. OpenSLI is an independent project with no NVIDIA affiliation.
 
 ## Try it
 
-For Windows x64, download the [v0.1.0 Windows package](https://github.com/Vicmrf/OpenSLI/releases/download/v0.1.0/OpenSLI-v0.1.0-Windows-x64.zip), extract the whole archive and double-click **START.cmd**. A graphics driver with Vulkan support is required. The local report opens in your browser. No telemetry is sent.
+Follow the [build instructions](#rebuild-and-test) for Windows x64 or Linux. Run the executable from its build folder so it can find `orbit.spv`. For a double-click Windows launcher, copy `START.cmd` next to the built executable and shader.
+
+Open `results/latest.html` after a run for a local report. Each run also writes a summary, frame timings and a reference image in its own subfolder. No telemetry is sent.
 
 With one adapter, run the solo baseline or use `--self-test` to exercise both paths on the same hardware. With two adapters, check the device order with `--list` before comparing them.
-
-To build from source, follow the [build instructions](#rebuild-and-test). The repository contains source code. The Windows release includes the executable and compiled shader.
 
 ## An example where splitting took longer
 
@@ -46,7 +46,7 @@ In a short 720p test, llvmpipe rendered the full frame in **18.00 ms** at the me
 
 ## Optional commands
 
-Use PowerShell in the extracted folder. Device indices are zero-based and may change. Verify them before using the example pair.
+Use PowerShell in the build output folder. Device indices are zero-based and may change. Verify them before using the example pair.
 
 ```powershell
 .\OpenSLI.exe --list
@@ -73,9 +73,8 @@ Exit codes are 0 for completion, 1 for a fatal setup or argument error, 2 for a 
 
 - Missing vulkan-1.dll or no Vulkan device means the Vulkan runtime or graphics driver needs attention. Use the graphics manufacturer's driver installer. Avoid standalone DLL downloads. Check Windows Device Manager for the expected adapters.
 - If only one GPU appears, run --list and --self-test. Self-test exercises both paths without predicting a performance gain. No hardware purchase is required for it.
-- A missing shader error usually means the program is still inside the archive, the folder is incomplete or the command ran from another working directory.
+- If the shader is missing, rebuild the scene target and run the executable from the directory containing orbit.spv.
 - If a driver fails at high resolution, start with --quick and then lower the sample count. The code requests coherent host-visible memory, a local storage buffer and a compute queue per GPU. A device unable to provide them may fail. Never disconnect an external GPU during a test.
-- If Windows blocks the unsigned build under your local policy, use the source build route or review with your administrator.
 
 ## How it works
 
@@ -100,7 +99,7 @@ cd build\bin\Release
 
 On Linux omit -A x64 and use -DCMAKE_BUILD_TYPE=Release. Both builds use the same shader and C++ implementation. CTest includes a Vulkan self-test and CPU checks for row coverage, percentile math, deliberately damaged images and decision thresholds.
 
-The shipped Windows x64 binary was cross-compiled with MinGW-w64 GCC 14 and links against the Windows system and Vulkan runtime. It has not been executed on Windows. Native Linux tests used Mesa llvmpipe and SwiftShader software Vulkan drivers, including both adapter orders. Hardware, eGPU compatibility and gains remain unverified. The next engineering milestone is a measured run on two physical GPUs with a display presentation path.
+Native Linux tests used Mesa llvmpipe and SwiftShader software Vulkan drivers, including both adapter orders. Hardware, eGPU compatibility and gains remain unverified. The next engineering milestone is a measured run on two physical GPUs with a display presentation path.
 
 ## Where to start in the code
 
