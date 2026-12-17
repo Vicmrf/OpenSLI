@@ -10,7 +10,7 @@ OpenSLI is a C++17 and Vulkan experiment in split-frame rendering. Two GPUs trac
 
 ## Development checkout
 
-Open [OpenSLI.code-workspace](OpenSLI.code-workspace) in Cursor on `develop/presentation-runtime`. The earlier previews are integrated. Start with [progress](PROGRESS.md) and [build instructions](#rebuild-and-test). No earlier download is required. The runtime SDK and Orbit have separate development versions.
+Open [OpenSLI.code-workspace](OpenSLI.code-workspace) in Cursor on `develop/presentation-runtime`. The earlier previews are integrated. Start with the [v0.2–v1.0 roadmap](ROADMAP.md), [progress](PROGRESS.md) and [build instructions](#rebuild-and-test). No earlier download is required. The runtime SDK and Orbit have separate development versions.
 
 ## What Orbit measures
 

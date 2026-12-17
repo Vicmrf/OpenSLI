@@ -2,6 +2,10 @@
 
 Branch: `develop/presentation-runtime`. Do not merge to `main` or tag v1.0 from this file.
 
+## Current work
+
+Follow [the roadmap and Windows checklist](ROADMAP.md). The combined Linux suite now passes 17/17 tests, including a pixel-exact stream test for motion, HUD masking, cuts, frame ID wrap and truncated input. Playback was also exercised across both orders of two software drivers. Windows display ownership and real cross-adapter performance still require physical tests.
+
 ## Provenance
 
 The initial Windows checkout had only the 0.1 package. The v0.2 preview and v0.3 working source have since been recovered and integrated here. **No preview ZIP is required.** Open `OpenSLI.code-workspace` from this checkout in Cursor. Check `git status -sb` before editing. The player is in `src/player.hpp`, the GPU filter in `src/post.comp`, and the scheduling reference and runtime in `experimental/` and `src/runtime/`.
@@ -60,6 +64,4 @@ On Linux the original runtime passed 4/4 CTests and 6/6 Python policy cases. Wit
 
 ## Resume
 
-1. Read this file, `docs/capability-matrix.md`, and `AGENTS.md`.
-2. Re-run `ctest` from a clean build before editing.
-3. If a second adapter appears in `OpenSLI.exe --list`, measure staged, shared-host, and only then a peer path that checks a known pattern before any timed claim.
+Start at [Current task for Cursor](ROADMAP.md#current-task-for-cursor). Run the integrated Windows tests before comparing their results with the historical measurements above.
