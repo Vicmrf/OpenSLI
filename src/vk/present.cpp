@@ -3,7 +3,9 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #define VK_USE_PLATFORM_WIN32_KHR
 #include <vulkan/vulkan.h>
 #include <windows.h>
@@ -39,10 +41,10 @@ double median_of(std::vector<double> values) {
     const size_t hi = static_cast<size_t>(std::ceil(index));
     return values[lo] + (values[hi] - values[lo]) * (index - static_cast<double>(lo));
 }
-}  // namespace
 
-PresentStats present_rgba(const uint32_t* pixels, uint32_t width, uint32_t height, int frames) {
-    if (!pixels || width == 0 || height == 0 || frames < 1 || frames > 30) throw std::runtime_error("bad present request");
+PresentStats present_rgba(const SdrView& pixels, int frames) {
+    const uint32_t width = pixels.width, height = pixels.height;
+    if (!pixels.data || width == 0 || height == 0 || frames < 1 || frames > 30) throw std::runtime_error("bad present request");
     PresentStats stats;
     stats.owner = "primary";
     WNDCLASSW window_class{};
@@ -151,14 +153,14 @@ PresentStats present_rgba(const uint32_t* pixels, uint32_t width, uint32_t heigh
                 (format.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT || format.colorSpace == VK_COLOR_SPACE_BT2020_LINEAR_EXT)) {
                 stats.hdr_available = true;
             }
-            if (!found && format.format == VK_FORMAT_R8G8B8A8_UNORM) {
+            if (!found && format.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR && format.format == VK_FORMAT_R8G8B8A8_UNORM) {
                 selected = format;
                 found = true;
             }
         }
         if (!found) {
             for (const auto& format : formats) {
-                if (format.format == VK_FORMAT_B8G8R8A8_UNORM) {
+                if (format.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR && format.format == VK_FORMAT_B8G8R8A8_UNORM) {
                     selected = format;
                     found = true;
                     break;
@@ -234,13 +236,17 @@ PresentStats present_rgba(const uint32_t* pixels, uint32_t width, uint32_t heigh
         void* mapped = nullptr;
         CHECK(vkMapMemory(device, memory, 0, bytes, 0, &mapped));
         auto* dst = static_cast<uint32_t*>(mapped);
-        if (selected.format == VK_FORMAT_B8G8R8A8_UNORM) {
-            for (uint32_t i = 0; i < width * height; ++i) {
-                const uint32_t pixel = pixels[i];
-                dst[i] = (pixel & 0xFF00FF00u) | ((pixel & 0x00FF0000u) >> 16) | ((pixel & 0x000000FFu) << 16);
+        for (uint32_t y = 0; y < height; ++y) {
+            const auto* row = pixels.row(y);
+            auto* out = dst + static_cast<size_t>(y) * width;
+            if (selected.format == VK_FORMAT_B8G8R8A8_UNORM) {
+                for (uint32_t x = 0; x < width; ++x) {
+                    const uint32_t pixel = row[x];
+                    out[x] = (pixel & 0xFF00FF00u) | ((pixel & 0x00FF0000u) >> 16) | ((pixel & 0x000000FFu) << 16);
+                }
+            } else {
+                std::memcpy(out, row, sizeof(uint32_t) * width);
             }
-        } else {
-            std::memcpy(dst, pixels, static_cast<size_t>(bytes));
         }
         vkUnmapMemory(device, memory);
 
@@ -281,6 +287,7 @@ PresentStats present_rgba(const uint32_t* pixels, uint32_t width, uint32_t heigh
             to_copy.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
             vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &to_copy);
             VkBufferImageCopy region{};
+            region.bufferRowLength = width;
             region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
             region.imageExtent = {std::min(width, copy_width), std::min(height, copy_height), 1};
             vkCmdCopyBufferToImage(command, buffer, images[image_index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
@@ -320,21 +327,30 @@ PresentStats present_rgba(const uint32_t* pixels, uint32_t width, uint32_t heigh
     }
 }
 
-OwnedPresentResult present_owned(const uint32_t* pixels, const OwnedFrame& frame, int frames) {
+}  // namespace
+
+OwnedPresentResult present_owned(FrameGate& gate, const std::vector<uint32_t>& pixels,
+                                 const OwnedFrame& frame, int repeats) {
     OwnedPresentResult result;
-    FrameGate gate;
-    const GateDecision decision = gate.evaluate(frame);
+    result.frame_id = frame.frame_id;
+    FrameGate candidate = gate;
+    const GateDecision decision = candidate.evaluate(frame);
+    const auto bypass = [&](const char* reason) {
+        result.epoch = gate.epoch();
+        result.bypassed = true;
+        result.present.detail = result.reason = reason;
+        return result;
+    };
+    if (decision.action != GateAction::Present) return bypass(decision.reason);
+    if (frame.color != ColorSpace::Srgb8) return bypass("owned presenter requires srgb8");
+    const auto view = sdr_view(pixels, frame);
+    if (!view.data) return bypass("source pixel buffer is too short");
+    result.present = present_rgba(view, repeats);
+    gate = candidate;
     result.epoch = decision.epoch;
     result.history_reset = decision.history_reset;
-    result.frame_id = frame.frame_id;
     result.reason = decision.reason;
     result.metadata = metadata_for(frame, decision);
-    if (decision.action != GateAction::Present) {
-        result.bypassed = true;
-        result.present.detail = decision.reason;
-        return result;
-    }
-    result.present = present_rgba(pixels, static_cast<uint32_t>(frame.width), static_cast<uint32_t>(frame.height), frames);
     result.completion_fence_waited = result.present.presented;
     if (result.history_reset) result.present.detail += "; history reset";
     return result;

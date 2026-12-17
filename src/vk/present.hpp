@@ -1,6 +1,8 @@
 #pragma once
 #include "../runtime/frame_gate.hpp"
 #include <cstdint>
+#include <cstddef>
+#include <vector>
 #include <string>
 
 namespace opensli {
@@ -17,10 +19,22 @@ struct PresentStats {
     std::string detail;
 };
 
-// Copies an owned 0xAABBGGRR image into a window on this process.
-// median_ms is the time from command submit through vkQueuePresentKHR return.
-// It is not input-to-photon latency. The call waits for the submit fence.
-PresentStats present_rgba(const uint32_t* pixels, uint32_t width, uint32_t height, int frames);
+// A view into a complete, tightly packed SDR source. The caller owns the pixels.
+struct SdrView {
+    const uint32_t* data = nullptr;
+    uint32_t width = 0, height = 0, stride = 0;
+    const uint32_t* row(uint32_t y) const { return data + std::size_t(y) * stride; }
+};
+
+inline SdrView sdr_view(const std::vector<uint32_t>& pixels, const OwnedFrame& frame) {
+    if (frame.color != ColorSpace::Srgb8 || frame.width <= 0 || frame.height <= 0 ||
+        !crop_inside(frame) || pixels.size() / frame.width < std::size_t(frame.height)) return {};
+    const auto offset = std::size_t(frame.crop_y) * frame.width + frame.crop_x;
+    return {pixels.data() + offset,
+            static_cast<uint32_t>(frame.crop_w ? frame.crop_w : frame.width),
+            static_cast<uint32_t>(frame.crop_h ? frame.crop_h : frame.height),
+            static_cast<uint32_t>(frame.width)};
+}
 
 struct OwnedPresentResult {
     PresentStats present;
@@ -33,7 +47,9 @@ struct OwnedPresentResult {
     std::string reason;
 };
 
-// Presents only when FrameGate accepts the frame. A bypass does not open a window.
-OwnedPresentResult present_owned(const uint32_t* pixels, const OwnedFrame& frame, int frames);
+// Retain one gate per stream. Repeats measure the same accepted source image.
+// median_ms ends at vkQueuePresentKHR return. The submit fence is waited separately.
+OwnedPresentResult present_owned(FrameGate& gate, const std::vector<uint32_t>& pixels,
+                                 const OwnedFrame& frame, int repeats);
 
 }  // namespace opensli

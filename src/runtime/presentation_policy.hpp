@@ -28,12 +28,17 @@ public:
         if (!std::isfinite(margin_ms) || margin_ms < 0) throw std::invalid_argument("invalid configuration");
     }
 
-    void reset() {
-        epoch_ += 1;
+    // A cut invalidates queued work, but the same path still has valid timings.
+    void invalidate_history() {
+        ++epoch_;
         pending_.clear();
+        last_id_ = -1;
+    }
+
+    void reset() {
+        invalidate_history();
         samples_.clear();
         for (auto& path : paths_) path.clear();
-        last_id_ = -1;
     }
 
     // transfer, processing and composition are per-path milliseconds for one completed frame.

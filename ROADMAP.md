@@ -4,7 +4,7 @@ Work on `develop/presentation-runtime` in [PR #1](https://github.com/Vicmrf/Open
 
 ## Current task for Cursor
 
-**Keep the simulated presentation loop in front of any new present, then compare native, primary post and helper post only when the workload is identical.** The CPU loop drops misses and bypasses unsupported frames. Peer DMA stays disabled. A second display and the RTX 5080 are still absent. Fetch, preserve local edits, and fast-forward only when safe. Leave main and tags alone.
+**Rebuild the current branch on the RTX 5090 and rerun all Windows tests, then connect the deadline policy to a persistent owned swapchain.** Check the duplicate, cropped, HDR and short-buffer cases. Keep native rendering available while calibrating and when work misses its deadline. Report queued, completed and missed work separately. Compare native, primary post and helper post on identical inputs only when hardware permits. Peer DMA stays disabled. Preserve local edits and fast-forward only when safe. Leave main and tags alone.
 
 ## Milestones and acceptance criteria
 

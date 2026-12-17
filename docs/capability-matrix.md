@@ -5,7 +5,7 @@ Original Windows evidence was recorded on 17 December 2026 from the local Window
 | Capability | State | Evidence |
 | --- | --- | --- |
 | Orbit v0.1 split benchmark | Now --strips --transport staged | `ctest` `split_frame` and `logic` passed. `--self-test` on this 5090: solo median 0.079 ms, 5% split median 0.349 ms, 320x180, 1 sample. Same adapter, so the split is a functional test and is slower. |
-| Presentation admission policy | Ported from `experimental/presentation_policy.py` | Python unittest and `RuntimeTests` passed. Cold start, full queue, deadline, reset, and an unsupported path all fail closed. The simulated loop drops a miss, lowers its multiplier, and leaves the queue empty. |
+| Presentation admission policy | Ported from `experimental/presentation_policy.py` | Python unittest and `RuntimeTests` passed. Cold start, full queue, deadline, reset, and an unsupported path all fail closed. The simulated loop counts admission separately, drops late completions and invalidates stale work. Live deadlines remain untested. |
 | Per-path percentiles | Implemented | Transfer, processing, and composition keep separate 95th percentiles. Admission still uses their sum, matching the Python reference. |
 | Fence-safe slot reuse | Implemented | `FramePool` tests: a slot is not reused until signaled, and a reset epoch cannot present an old slot. |
 | Bounded transfer probe | Measured on one Windows adapter | Commit `1c2193c`, RTX 5090. Depths 1, 2 and 3 each produced eight integrity passes, seven samples, and a peak equal to the requested depth. Times include destination readback and are not comparable to the serial rows below. Peer copy was not attempted. The full table is in PROGRESS.md. Linux llvmpipe also reached those peaks; SwiftShader used the staged fallback. |
@@ -14,7 +14,8 @@ Original Windows evidence was recorded on 17 December 2026 from the local Window
 | Direct peer copy | Not attempted | One physical device. The report says so and records no peer time. |
 | Cable class | Not detected | An operator may annotate `internal`, `usb4`, or `oculink`. The label says it was not detected. |
 | Presentation of an owned frame | Measured, consent required | Same 5090. A frame without consent bypassed and did not open a window. A consented Orbit frame at 320x180 waited for the submit fence: 3 frames, mailbox, srgb8, present-call median 0.2988 ms; one consented frame, median 0.9336 ms. This is not input-to-photon latency. |
-| HDR10 | Detected only | The presented frame stayed `srgb8`. HDR is selected only when the caller asks for an HDR surface and the frame is HDR. |
+| Owned-frame validation | CPU tests passed, Windows rerun pending | Per-stream history, crop with original stride, short-buffer and SDR checks. The Windows GPU test now checks duplicate bypass and a cropped frame after a layout change. |
+| HDR10 | Detected only | The presented frame stayed `srgb8`. The owned Vulkan presenter bypasses HDR even when the caller declares an HDR surface. |
 | Secondary presents | Windows experiment | The D3D12 player prefers an attached helper output. The original one-card Windows run predates this change. Test both display locations. |
 | Spatial upscale | CPU and Vulkan | SDK Catmull-Rom plus 2× bilinear in `src/post.comp`. Linux software tests exercise the GPU code path. |
 | Orbit player | Tested on software Vulkan | Solo, SFR, AFR, post, auto. Diagnostic midpoint blending can ghost. D3D12 playback requires Windows validation. |

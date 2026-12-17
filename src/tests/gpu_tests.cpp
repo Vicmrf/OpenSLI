@@ -56,7 +56,22 @@ int main() {
             std::cerr << "orbit frame was empty\n";
             ++failures;
         }
-        const opensli::PresentStats present = opensli::present_rgba(pixels.data(), 320, 180, 3);
+        opensli::FrameGate gate;
+        opensli::OwnedFrame denied;
+        denied.width = 320;
+        denied.height = 180;
+        denied.frame_id = 1;
+        denied.monotonic_ns = 1000;
+        denied.fence_signaled = true;
+        const opensli::OwnedPresentResult skipped = opensli::present_owned(gate, pixels, denied, 1);
+        std::cout << "owned bypass " << skipped.reason << "\n";
+        if (!skipped.bypassed || skipped.present.presented || skipped.completion_fence_waited) ++failures;
+        opensli::OwnedFrame accepted = denied;
+        accepted.consent = true;
+        opensli::OwnedFrame probe = accepted;
+        probe.frame_id = 0;
+        probe.monotonic_ns = 500;
+        const auto present = opensli::present_owned(gate, pixels, probe, 3).present;
         std::cout << "present frames " << present.frames
                   << " median_ms " << present.median_ms
                   << " mode " << present.mode
@@ -64,18 +79,12 @@ int main() {
                   << " owner " << present.owner
                   << " detail " << present.detail << "\n";
         if (!present.presented || present.frames != 3) ++failures;
-        opensli::OwnedFrame denied;
-        denied.width = 320;
-        denied.height = 180;
-        denied.frame_id = 1;
-        denied.monotonic_ns = 1000;
-        denied.fence_signaled = true;
-        const opensli::OwnedPresentResult skipped = opensli::present_owned(pixels.data(), denied, 1);
-        std::cout << "owned bypass " << skipped.reason << "\n";
-        if (!skipped.bypassed || skipped.present.presented || skipped.completion_fence_waited) ++failures;
-        opensli::OwnedFrame accepted = denied;
-        accepted.consent = true;
-        const opensli::OwnedPresentResult owned = opensli::present_owned(pixels.data(), accepted, 1);
+        opensli::OwnedFrame hdr = accepted;
+        hdr.hdr_surface = true;
+        hdr.color = opensli::ColorSpace::Hdr10;
+        if (!opensli::present_owned(gate, pixels, hdr, 1).bypassed ||
+            !opensli::present_owned(gate, {}, accepted, 1).bypassed) ++failures;
+        const opensli::OwnedPresentResult owned = opensli::present_owned(gate, pixels, accepted, 1);
         std::cout << "owned frames " << owned.present.frames
                   << " median_ms " << owned.present.median_ms
                   << " fence " << (owned.completion_fence_waited ? "waited" : "open")
@@ -83,6 +92,16 @@ int main() {
                   << " detail " << owned.present.detail << "\n";
         if (!owned.present.presented || owned.present.frames != 1 || !owned.completion_fence_waited || owned.bypassed ||
             owned.metadata.frame_id != 1 || owned.metadata.fence != 1) ++failures;
+        const auto duplicate = opensli::present_owned(gate, pixels, accepted, 1);
+        if (!duplicate.bypassed || duplicate.present.presented || duplicate.completion_fence_waited) ++failures;
+        accepted.frame_id = 2;
+        accepted.monotonic_ns = 2000;
+        accepted.crop_x = 32;
+        accepted.crop_y = 18;
+        accepted.crop_w = 256;
+        accepted.crop_h = 144;
+        const auto cropped = opensli::present_owned(gate, pixels, accepted, 1);
+        if (!cropped.present.presented || !cropped.history_reset || cropped.epoch != 1) ++failures;
     } catch (const std::exception& ex) {
         std::cerr << "present failed: " << ex.what() << "\n";
         ++failures;

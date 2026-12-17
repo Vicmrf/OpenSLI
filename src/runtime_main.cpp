@@ -3,6 +3,7 @@
 #include "opensli.h"
 #include "vk/paths.hpp"
 #include "vk/present.hpp"
+#include <chrono>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -59,7 +60,17 @@ int main(int argc, char** argv) {
         }
         if (present) {
             const auto pixels = opensli::render_primary_frame(320, 180);
-            const opensli::PresentStats stats = opensli::present_rgba(pixels.data(), 320, 180, 5);
+            opensli::FrameGate gate;
+            opensli::OwnedFrame frame;
+            frame.consent = present; // Explicit --present for our own Orbit image.
+            frame.fence_signaled = true; // render_primary_frame waits before readback.
+            frame.width = 320;
+            frame.height = 180;
+            frame.monotonic_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+            const auto result = opensli::present_owned(gate, pixels, frame, 5);
+            if (result.bypassed) throw std::runtime_error(result.reason);
+            const auto& stats = result.present;
             std::cout << "present median_ms " << stats.median_ms << " mode " << stats.mode
                       << " frames " << stats.frames << "\n"
                       << stats.detail << "\n";

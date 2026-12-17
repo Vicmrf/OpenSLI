@@ -30,6 +30,7 @@ enum class GateAction { Present, Bypass };
 struct GateDecision {
     GateAction action = GateAction::Bypass;
     bool history_reset = false;
+    bool layout_changed = false;
     int epoch = 0;
     const char* reason = "";
 };
@@ -84,18 +85,18 @@ public:
         if (!frame.fence_signaled) return deny("completion fence is not signaled");
         if (frame.monotonic_ns == 0) return deny("timestamp is missing");
 
-        if (have_ && !frame.reset && frame.frame_id == last_id_) return deny("stale frame id");
-        const bool sequential = have_ && !frame.reset && frame.frame_id == last_id_ + 1 && frame.monotonic_ns > last_ns_;
-        if (have_ && !sequential) {
-            ++epoch_;
-            have_ = false;
-            out.history_reset = true;
-        } else if (!have_ && frame.reset) {
-            ++epoch_;
+        if (have_ && !frame.reset && frame.frame_id == last_.frame_id) return deny("stale frame id");
+        const bool sequential = frame.frame_id > last_.frame_id && frame.frame_id == last_.frame_id + 1 &&
+                                frame.monotonic_ns > last_.monotonic_ns;
+        const bool same_layout = frame.width == last_.width && frame.height == last_.height &&
+            frame.color == last_.color && frame.crop_x == last_.crop_x && frame.crop_y == last_.crop_y &&
+            frame.crop_w == last_.crop_w && frame.crop_h == last_.crop_h;
+        out.layout_changed = have_ && !same_layout;
+        if (frame.reset || out.layout_changed || (have_ && !sequential)) {
+            invalidate();
             out.history_reset = true;
         }
-        last_id_ = frame.frame_id;
-        last_ns_ = frame.monotonic_ns;
+        last_ = frame;
         have_ = true;
         out.action = GateAction::Present;
         out.epoch = epoch_;
@@ -103,13 +104,17 @@ public:
         return out;
     }
 
+    void invalidate() {
+        ++epoch_;
+        have_ = false;
+    }
+
     int epoch() const { return epoch_; }
 
 private:
     int epoch_ = 0;
     bool have_ = false;
-    uint64_t last_id_ = 0;
-    uint64_t last_ns_ = 0;
+    OwnedFrame last_{};
 };
 
 }  // namespace opensli

@@ -1,6 +1,7 @@
 #include "../engine/passes.hpp"
 #include "../net/protocol.hpp"
 #include "../runtime/frame_gate.hpp"
+#include "../vk/present.hpp"
 #include "../runtime/present_loop.hpp"
 #include "../runtime/frame_pool.hpp"
 #include "../runtime/interpolate.hpp"
@@ -434,6 +435,18 @@ void test_frame_gate() {
     frame.crop_y = 2;
     frame.crop_w = 3;
     frame.crop_h = 4;
+    std::vector<uint32_t> pixels(64);
+    for (uint32_t i = 0; i < pixels.size(); ++i) pixels[i] = i;
+    const auto view = sdr_view(pixels, frame);
+    expect(view.data && view.width == 3 && view.height == 4 && view.row(0)[0] == 17 &&
+           view.row(3)[2] == 43, "crop respects source stride on first and last rows");
+    pixels.pop_back();
+    expect(!sdr_view(pixels, frame).data, "short source buffer denied");
+    pixels.push_back(63);
+    frame.color = ColorSpace::Hdr10;
+    frame.hdr_surface = true;
+    expect(!sdr_view(pixels, frame).data, "HDR metadata cannot enable SDR output");
+    frame.color = ColorSpace::Srgb8;
     frame.fence_signaled = false;
     expect(std::string(gate.evaluate(frame).reason).find("fence") != std::string::npos, "unsignaled fence bypasses");
     frame.fence_signaled = true;
@@ -502,17 +515,51 @@ void test_present_loop() {
     const LoopEvent late = loop.submit(consented(0, 1000), Frame{0, 4, 0}, 0, true);
     expect(late.dropped && loop.pending() == 0 && loop.multiplier() == 1, "tight deadline is not queued");
     const LoopEvent recovered = loop.submit(consented(1, 2000), Frame{1, 40, 0}, 0, true);
-    expect(recovered.presented && loop.pending() == 1, "later frame is admitted");
+    expect(recovered.admitted && !recovered.presented && loop.pending() == 1, "later frame is admitted");
     const LoopEvent done = loop.finish(Frame{1, 40, 0}, 5);
     expect(done.presented && loop.pending() == 0 && loop.multiplier() == 1, "on-time finish drains the queue");
 
     PresentationLoop missed;
     warm(missed.scheduler());
-    expect(missed.submit(consented(0, 1000), Frame{0, 40, 0}, 0, true).presented, "admit before a miss");
+    expect(missed.submit(consented(0, 1000), Frame{0, 40, 0}, 0, true).admitted, "admit before a miss");
     const LoopEvent overdue = missed.finish(Frame{0, 40, 0}, 41);
-    expect(overdue.presented && missed.pending() == 0 && missed.multiplier() == 1, "late finish removes the frame and lowers");
+    expect(!overdue.presented && overdue.dropped && missed.pending() == 0 && missed.multiplier() == 1, "late finish removes the frame and lowers");
     expect(missed.submit(consented(1, 2000), Frame{1, 40, 0}, 0, true).pending == 1, "queue accepts the next frame");
     expect(missed.finish(Frame{1, 40, 0}, 1).pending == 0, "queue returns to empty");
+
+    PresentationLoop stream;
+    warm(stream.scheduler());
+    const Frame first{0, 40, 0}, second{1, 40, 0};
+    expect(stream.submit(consented(1, 1000), first, 0, true).bypassed, "mismatched frame id bypasses");
+    expect(stream.submit(consented(0, 1000), Frame{0, 40, 1}, 0, true).bypassed, "wrong epoch bypasses");
+    expect(stream.submit(consented(0, 1000), first, 0, true).admitted, "first id still valid");
+    expect(stream.submit(consented(1, 2000), second, 0, true).admitted, "second admitted");
+    const LoopEvent unordered = stream.finish(second, 41);
+    expect(!unordered.presented && !unordered.dropped && unordered.pending == 2 && unordered.multiplier == 2,
+           "out-of-order finish cannot retire or penalize the head");
+    const Frame third{2, 40, 0};
+    expect(stream.submit(consented(2, 3000), third, 0, true).dropped, "full queue drops");
+    expect(stream.finish(first, 5).presented && stream.submit(consented(2, 3000), third, 5, true).admitted,
+           "retry after full queue does not look stale");
+    OwnedFrame resized = consented(3, 4000);
+    resized.width = 16;
+    const Frame next{3, 40, 1};
+    expect(stream.submit(resized, next, 6, true).dropped && stream.pending() == 0 &&
+           !std::isfinite(stream.scheduler().estimate()), "resize invalidates both old frames and path timings");
+    warm(stream.scheduler());
+    expect(stream.submit(resized, next, 7, true).admitted, "retry after resize calibration");
+    expect(!stream.finish(second, 7).presented && stream.pending() == 1, "old epoch cannot present");
+    OwnedFrame cut = resized;
+    cut.reset = true;
+    cut.frame_id = 4;
+    cut.monotonic_ns = 5000;
+    const Frame fresh{4, 40, 2};
+    expect(stream.submit(cut, fresh, 7, true).admitted && stream.pending() == 1 &&
+           !stream.finish(next, 7).presented, "a cut discards old work but keeps same-layout calibration");
+    expect(stream.submit(consented(5, 6000), Frame{5, 40, 2}, 7, false).bypassed && stream.pending() == 0,
+           "unsupported path cancels pending work");
+    expect(!stream.finish(fresh, 8).presented && !std::isfinite(stream.scheduler().estimate()),
+           "lost path invalidates completion and calibration");
 }
 
 void test_transport_choice() {

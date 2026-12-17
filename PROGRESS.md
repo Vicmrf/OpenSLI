@@ -4,7 +4,13 @@ Branch: `develop/presentation-runtime`. Do not merge to `main` or tag v1.0 from 
 
 ## Current work
 
-Follow [the roadmap](ROADMAP.md). The next software task is the simulated presentation loop. Windows display ownership and real cross-adapter performance still require physical tests.
+Follow [the roadmap](ROADMAP.md). Rebuild the latest development commit on Windows and rerun the full suite, including the updated owned-frame tests. Then connect deadline admission to a persistent swapchain with a native fallback. Windows display ownership and real cross-adapter performance still require physical tests.
+
+## Review of `1e701de`
+
+The simulator reported a queued frame and its late completion as presented. A 41 ms finish against a 40 ms deadline now reports one drop and no presentation. Regression tests cover queue retries, wrong IDs and epochs, stale completions, cuts, layout changes and loss of support. The Windows presenter now keeps gate history across calls and applies the selected crop. Tests check source stride, short buffers and HDR rejection.
+
+Linux Release passed 18/18 CTests after the fixes, including 14 software Vulkan tests. The four modified Windows translation units cross-compiled with MinGW. The Windows display changes still need an RTX 5090 run. The earlier 20/20 result below applies only to its recorded revision.
 
 ## Windows copy window at `1c2193c`
 

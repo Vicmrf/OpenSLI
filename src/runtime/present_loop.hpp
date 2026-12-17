@@ -5,6 +5,7 @@
 namespace opensli {
 
 struct LoopEvent {
+    bool admitted = false;
     bool presented = false;
     bool dropped = false;
     bool bypassed = false;
@@ -26,43 +27,52 @@ public:
     LoopEvent submit(const OwnedFrame& owned, const Frame& frame, double now_ms, bool supported) {
         LoopEvent event;
         if (!supported) {
+            gate_.invalidate();
+            scheduler_.reset();
             multiplier_ = 1;
             event.bypassed = true;
-            event.multiplier = multiplier_;
-            event.pending = scheduler_.pending();
-            return event;
+            return report(event);
         }
-        if (gate_.evaluate(owned).action != GateAction::Present) {
+        // Validate against a copy so a rejected request can be retried.
+        FrameGate candidate = gate_;
+        const GateDecision decision = candidate.evaluate(owned);
+        if (decision.action != GateAction::Present || frame.id < 0 ||
+            static_cast<uint64_t>(frame.id) != owned.frame_id || frame.epoch != decision.epoch) {
             event.bypassed = true;
-            event.multiplier = multiplier_;
-            event.pending = scheduler_.pending();
-            return event;
+            return report(event);
         }
-        if (!scheduler_.admit(frame, now_ms, true)) {
+        if (decision.history_reset) {
+            gate_.invalidate();
+            if (decision.layout_changed) scheduler_.reset();
+            else scheduler_.invalidate_history();
+        }
+        if (!scheduler_.admit(frame, now_ms)) {
             event.dropped = true;
             lower();
-            event.multiplier = multiplier_;
-            event.pending = scheduler_.pending();
-            return event;
+            return report(event);
         }
-        event.presented = true;
-        event.multiplier = multiplier_;
-        event.pending = scheduler_.pending();
-        return event;
+        gate_ = candidate;
+        event.admitted = true;
+        return report(event);
     }
 
     LoopEvent finish(const Frame& frame, double now_ms) {
         const int before = scheduler_.pending();
-        const bool on_time = scheduler_.complete(frame, now_ms);
         LoopEvent event;
-        event.presented = scheduler_.pending() + 1 == before;
-        if (event.presented && !on_time) lower();
+        event.presented = scheduler_.complete(frame, now_ms);
+        // Out-of-order and stale completions do not retire a queue entry.
+        event.dropped = !event.presented && scheduler_.pending() < before;
+        if (event.dropped) lower();
+        return report(event);
+    }
+
+private:
+    LoopEvent report(LoopEvent event) const {
         event.multiplier = multiplier_;
         event.pending = scheduler_.pending();
         return event;
     }
 
-private:
     void lower() {
         if (multiplier_ > 1) --multiplier_;
     }

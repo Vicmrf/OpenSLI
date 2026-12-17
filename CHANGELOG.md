@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Count simulated admission separately from on-time completion. Cancel stale work after a reset and discard timing samples on layout changes or loss of support.
+- Keep one frame gate per stream, including the Windows --present probe. Check the input length, upload only the selected crop and bypass HDR on this SDR presenter.
+
 - Drop a simulated present when admission fails, lower the generated-frame multiplier after a miss, and bypass an unsupported path without queueing it.
 - Require explicit consent before an owned swapchain present. Bypass protected surfaces, other-process capture, bad crops, missing fences and stale frame ids. Reset history on a gap or a backwards timestamp.
 - Record the Windows copy-window run at in-flight depths 1, 2 and 3. Those times include readback.
