@@ -89,6 +89,36 @@ public:
         if(requested=="auto"&&shared>=staged)enable(false);
         return "Verified quarter-frame medians in ms. Staged "+to_string(staged)+", shared "+to_string(shared);
     }
+    // Empty on success. The route stays staged when import cannot be used.
+    string prepare_shared(){
+        try{open();}
+        catch(const exception& e){enable(false);return e.what();}
+        enable(true);
+        return {};
+    }
+    struct CopyTiming{
+        bool ok=false;
+        int samples=0;
+        double median_ms=0,p95_ms=0,p99_ms=0;
+        string error;
+    };
+    // to_primary copies the guest buffer onto the primary. The other direction swaps those roles.
+    // transfer() drops two warmup submits, then waits on each fence before checking the pattern.
+    CopyTiming measure_copy(uint64_t bytes,bool to_primary,U samples){
+        CopyTiming out;
+        try{
+            if(!bytes||bytes>main.bytes||bytes%4)throw runtime_error("unsupported transfer size");
+            Link link=to_primary?transfer(main,guest,bytes,samples):transfer(guest,main,bytes,samples);
+            out.ok=true;
+            out.samples=int(link.t.ms.size());
+            if(out.samples>0){
+                out.median_ms=link.t.med();
+                out.p95_ms=link.t.tail();
+                out.p99_ms=link.t.percentile(.99);
+            }
+        }catch(const exception& e){out.error=e.what();}
+        return out;
+    }
     ~Bridge(){
         enable(false);
         vkDeviceWaitIdle(main.d);vkDeviceWaitIdle(guest.d);

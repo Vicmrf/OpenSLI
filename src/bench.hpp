@@ -1,5 +1,6 @@
 #pragma once
 #include "gpu.hpp"
+#include "transport/probe.hpp"
 #include <cmath>
 #include <chrono>
 #include <iomanip>
@@ -120,7 +121,7 @@ Link transfer(Device& main,Device& aux,uint64_t size,U count){
     // Device local -> coherent host mapping -> memcpy -> main device local.
     vector<VkBufferCopy> copy{{0,0,size}};
     Link r{size,{}};
-    aux.clear(0xffbc5371);main.clear(0);
+    aux.clear(opensli::kTransportPattern);main.clear(0);
     for(U j=0;j<count+2;j++){
         auto start=Clock::now();
         aux.begin();aux.download(size,true);aux.submit();aux.wait();
@@ -130,7 +131,7 @@ Link transfer(Device& main,Device& aux,uint64_t size,U count){
     }
     auto p=main.snapshot();
     for(size_t j=0;j<p.size();j++)
-        if(p[j]!=(j<size/4?0xffbc5371u:0u))throw runtime_error("Transfer integrity failure");
+        if(p[j]!=(j<size/4?opensli::kTransportPattern:0u))throw runtime_error("Transfer integrity failure");
     return r;
 }
 struct Trial {U k;Stats time;Diff diff;};

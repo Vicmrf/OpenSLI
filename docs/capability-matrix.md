@@ -8,8 +8,8 @@ Original Windows evidence was recorded on 17 December 2026 from the local Window
 | Presentation admission policy | Ported from `experimental/presentation_policy.py` | Python unittest and `RuntimeTests` passed. Cold start, full queue, deadline, reset, and an unsupported path all fail closed. |
 | Per-path percentiles | Implemented | Transfer, processing, and composition keep separate 95th percentiles. Admission still uses their sum, matching the Python reference. |
 | Fence-safe slot reuse | Implemented | `FramePool` tests: a slot is not reused until signaled, and a reset epoch cannot present an old slot. |
-| Host-staged transport | Measured | 230400-byte staged copy, same adapter, integrity pass, median 0.4752 ms in the later `GpuTests` run. |
-| Shared pinned host import | Measured on one adapter | `VK_EXT_external_memory_host` imported one `VirtualAlloc` into two logical devices. Integrity pass, median 0.3575 ms. This is not a two-GPU result. |
+| Host-staged transport | Measured, both directions | Same adapter, pattern `0xffbc5371`, 7 samples after 2 warmup submits. 65536 bytes secondary-to-primary median/p95/p99 0.3866/0.77182/0.866764 ms; primary-to-secondary 0.3396/0.35745/0.36021 ms. 230400 bytes secondary-to-primary 0.3863/0.4235/0.4319 ms; primary-to-secondary 0.3872/0.39673/0.396946 ms. |
+| Shared pinned host import | Measured on one adapter, both directions | Same sizes, direction, pattern and sample count as the staged rows. 65536 bytes secondary-to-primary 0.3744/0.64825/0.73045 ms; primary-to-secondary 0.3229/0.33245/0.33329 ms. 230400 bytes secondary-to-primary 0.3799/0.39558/0.395676 ms; primary-to-secondary 0.3729/0.39999/0.407838 ms. This is not a two-GPU result. |
 | Direct peer copy | Not attempted | One physical device. The report says so and records no peer time. |
 | Cable class | Not detected | An operator may annotate `internal`, `usb4`, or `oculink`. The label says it was not detected. |
 | Presentation of an owned frame | Measured | Orbit frame at 320x180 copied into a mailbox swapchain. Present-call median 0.2261 ms over 3 frames. This is not input-to-photon latency. |
@@ -17,7 +17,7 @@ Original Windows evidence was recorded on 17 December 2026 from the local Window
 | Secondary presents | Windows experiment | The D3D12 player prefers an attached helper output. The original one-card Windows run predates this change. Test both display locations. |
 | Spatial upscale | CPU and Vulkan | SDK Catmull-Rom plus 2× bilinear in `src/post.comp`. Linux software tests exercise the GPU code path. |
 | Orbit player | Tested on software Vulkan | Solo, SFR, AFR, post, auto. Diagnostic midpoint blending can ghost. D3D12 playback requires Windows validation. |
-| Observer | Opt-in | Vulkan command counters, no capture or rewriting. |
+| Observer | Opt-in, loaded on Windows | Explicit layer only. The manifest uses the built DLL's absolute path. A relative path returns Windows error 87 and no dispatch line. The layer counts commands and does not capture or rewrite them. |
 | Interpolation | CPU and Vulkan | A known moving pixel, HUD boundary, cut and truncated motion plane passed the Vulkan stream test. Vectors come from the producer. |
 | D3D12 | Measured | Hardware device `NVIDIA GeForce RTX 5090`, 256-byte copy matched. |
 | Heterogeneous classification | Partial | Vendor, discrete/integrated/cpu, and hardware-versus-software are reported. Only NVIDIA discrete was present. |

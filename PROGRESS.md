@@ -6,6 +6,14 @@ Branch: `develop/presentation-runtime`. Do not merge to `main` or tag v1.0 from 
 
 Follow [the roadmap and Windows checklist](ROADMAP.md). The combined Linux suite now passes 17/17 tests, including a pixel-exact stream test for motion, HUD masking, cuts, frame ID wrap and truncated input. Playback was also exercised across both orders of two software drivers. Windows display ownership and real cross-adapter performance still require physical tests.
 
+## Windows checklist after `3108135`
+
+Date: 17 December 2026. Fresh `build-cursor`, Visual Studio 17 2022, MSVC 19.44.35228.0, Windows SDK 10.0.26100.0. Python policy tests: 6/6. One Vulkan device remained the RTX 5090, PCI `0000:01:00.0`, 32187 MiB, API 1.4, host-import alignment 4096, with a desktop output attached. No second adapter. Cable, power and input-to-photon were not measured.
+
+Before the equal-size probes, CTest was 18/19. `observer` failed because `vkCreateInstance` returned `VkResult -1`. The loader reported Windows error 87 while opening the relative layer path. The other tests passed. After the manifest recorded the built DLL's absolute path, the same `build-cursor` Release suite passed 19/19. `OpenSLI.exe --self-test --transport staged --audit` exited 0 on the same adapter: initial solo median 0.126 ms, matched 10% trial solo 0.065 ms and split 0.343 ms, all six calibration splits had 0 outliers. `--play post --scale 2 --blend --frames 5 --audit` exited 0: 5 native frames and 4 blended frames in 39.4257 ms at 640x360. The old transport report mixed a 230400-byte staged median of 0.5531 ms with a 65536-byte shared-host median of 0.3519 ms.
+
+The replacement report uses both sizes in both directions, pattern `0xffbc5371`, 7 timed samples, and the same fence check. All eight copies passed on this one adapter. The figures are in the capability matrix. Peer copy was not attempted. Those times are not a USB4, OCuLink, or two-GPU result.
+
 ## Provenance
 
 The initial Windows checkout had only the 0.1 package. The v0.2 preview and v0.3 working source have since been recovered and integrated here. **No preview ZIP is required.** Open `OpenSLI.code-workspace` from this checkout in Cursor. Check `git status -sb` before editing. The player is in `src/player.hpp`, the GPU filter in `src/post.comp`, and the scheduling reference and runtime in `experimental/` and `src/runtime/`.
@@ -57,6 +65,7 @@ On Linux the original runtime passed 4/4 CTests and 6/6 Python policy cases. Wit
 
 - Second physical GPU, USB4, and OCuLink comparison
 - Peer-copy integrity check
+- Bounded in-flight copies; the probes above wait for each fence before the next submit
 - Physical validation of the GPU upscaler and Windows playback window
 - Capturing another process, or an implicit Vulkan layer
 - A llama.cpp timing run (no model is configured)

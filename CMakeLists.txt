@@ -158,7 +158,22 @@ set_target_properties(observe PROPERTIES PREFIX "" CXX_VISIBILITY_PRESET hidden
 if(MINGW)
     target_link_options(observe PRIVATE -static)
 endif()
-file(GENERATE OUTPUT "${OUT}/layers/observe.json" INPUT "${CMAKE_CURRENT_SOURCE_DIR}/layer/observe.json.in")
+# A relative library_path makes the Windows loader call LoadLibraryEx on a relative
+# name, which returns ERROR_INVALID_PARAMETER (87). The build writes an absolute
+# forward-slash path into this generated manifest only.
+file(GENERATE OUTPUT "${OUT}/layers/observe.json" CONTENT [=[
+{
+  "file_format_version": "1.2.0",
+  "layer": {
+    "name": "VK_LAYER_OPENSLI_observe",
+    "type": "GLOBAL",
+    "library_path": "$<PATH:CMAKE_PATH,$<TARGET_FILE:observe>>",
+    "api_version": "1.3.0",
+    "implementation_version": "1",
+    "description": "OpenSLI opt-in command counters"
+  }
+}
+]=])
 add_test(NAME observer COMMAND OpenSLI --self-test --transport staged WORKING_DIRECTORY "$<TARGET_FILE_DIR:OpenSLI>")
 set_tests_properties(observer PROPERTIES RUN_SERIAL TRUE ENVIRONMENT
    "VK_LAYER_PATH=${OUT}/layers;VK_INSTANCE_LAYERS=VK_LAYER_OPENSLI_observe"

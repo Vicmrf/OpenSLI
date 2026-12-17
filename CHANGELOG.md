@@ -4,6 +4,8 @@
 
 The 0.1 row splitter is available with `--strips --transport staged`. The development branch now includes the Orbit 0.3 preview and the separate presentation runtime.
 
+- Measure staged and shared-host copies at 65536 and 230400 bytes in both directions, and drop times when the pattern check fails.
+- Write the explicit Vulkan observer manifest with the built library's absolute path so Windows can load it.
 - Restore the v0.2 adaptive and column experiments, local AI comparison tools and regression tests.
 - Accept completed RGBA frames, optional motion and HUD data, and cuts. Select an attached D3D12 presenter and reset history on display changes.
 - Add shared host import checks, transfer probes, ordered playback, Vulkan filters, a Windows display experiment and an explicit observation layer.

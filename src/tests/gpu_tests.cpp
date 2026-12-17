@@ -1,4 +1,5 @@
 #include "../dx12/probe.hpp"
+#include "../transport/probe.hpp"
 #include "../vk/paths.hpp"
 #include "../vk/present.hpp"
 #include <iostream>
@@ -8,13 +9,35 @@ int main() {
     int failures = 0;
     const opensli::TransportReport transport = opensli::measure_transports();
     std::cout << opensli::format_transport_report(transport);
-    bool staged = false;
-    bool peer_timed = false;
+    int staged = 0;
+    int shared = 0;
+    bool shared_blocked = false;
+    bool closed = transport.error.empty();
+    auto timed_copy = [](const opensli::PathMeasurement& path) {
+        return path.integrity && path.has_time && path.samples == 7 && path.pattern == opensli::kTransportPattern &&
+               (path.bytes == 65536 || path.bytes == 230400) &&
+               (path.direction == "secondary-to-primary" || path.direction == "primary-to-secondary");
+    };
     for (const auto& path : transport.paths) {
-        if (path.name == "staged" && path.integrity && path.has_time) staged = true;
-        if (path.name == "peer" && path.has_time) peer_timed = true;
+        if (path.has_time && !path.integrity) closed = false;
+        if (path.name == "peer" && (path.has_time || path.supported)) closed = false;
+        if (path.name == "staged") {
+            if (!timed_copy(path)) closed = false;
+            ++staged;
+        }
+        if (path.name == "shared-host") {
+            if (!path.supported) {
+                shared_blocked = true;
+                if (path.has_time) closed = false;
+            } else if (!timed_copy(path)) {
+                closed = false;
+            } else {
+                ++shared;
+            }
+        }
     }
-    if (!transport.error.empty() || !staged || peer_timed) {
+    if (staged != 4 || (!shared_blocked && shared != 4) || (shared_blocked && shared != 0)) closed = false;
+    if (!closed) {
         std::cerr << "transport report failed closed-path checks\n";
         ++failures;
     }

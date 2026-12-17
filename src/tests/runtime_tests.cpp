@@ -5,6 +5,7 @@
 #include "../runtime/metadata.hpp"
 #include "../runtime/service.hpp"
 #include "../runtime/upscale.hpp"
+#include "../transport/probe.hpp"
 #include "../transport/select.hpp"
 #ifdef _WIN32
 #include "../manage/http.hpp"
@@ -311,6 +312,46 @@ void test_process_bridge() {
 
 #endif
 
+void test_transport_probe() {
+    uint32_t words[4] = {kTransportPattern, kTransportPattern, 0u, 0u};
+    expect(copied_words_match(words, 4, 8, kTransportPattern), "pattern matches the copied prefix");
+    words[1] ^= 1u;
+    expect(!copied_words_match(words, 4, 8, kTransportPattern), "corrupted copied word fails");
+    words[1] = kTransportPattern;
+    words[3] = 1u;
+    expect(!copied_words_match(words, 4, 8, kTransportPattern), "corrupted tail fails");
+    expect(!copied_words_match(words, 4, 7, kTransportPattern), "odd transfer size fails");
+    expect(!copied_words_match(nullptr, 4, 8, kTransportPattern), "missing buffer fails");
+
+    const PublishedProbe missing = publish_probe(ProbeBlock::MissingExtension, true, 5, 1.0, 2.0, 3.0);
+    expect(!missing.supported && !missing.has_time && missing.median_ms == 0, "missing extension publishes no time");
+    expect(std::string(missing.detail).find("VK_EXT_external_memory_host") != std::string::npos, "missing extension names the extension");
+
+    const PublishedProbe unsupported = publish_probe(ProbeBlock::UnsupportedTransferBuffer, true, 5, 1.0, 2.0, 3.0);
+    expect(!unsupported.supported && !unsupported.has_time && unsupported.samples == 0, "unsupported transfer buffer publishes no time");
+    expect(std::string(unsupported.detail).find("transfer buffers") != std::string::npos, "unsupported buffer is named");
+
+    const PublishedProbe corrupt = publish_probe(ProbeBlock::CorruptOutput, false, 5, 9.0, 10.0, 11.0);
+    expect(corrupt.supported && !corrupt.integrity && !corrupt.has_time && corrupt.samples == 0 && corrupt.median_ms == 0,
+           "corrupted output drops collected times");
+
+    const PublishedProbe mismatch = publish_probe(ProbeBlock::None, false, 5, 9.0, 10.0, 11.0);
+    expect(!mismatch.has_time && mismatch.median_ms == 0 && mismatch.p99_ms == 0, "failed pattern check drops percentiles");
+
+    const PublishedProbe ok = publish_probe(ProbeBlock::None, true, 7, 0.25, 0.4, 0.5);
+    expect(ok.supported && ok.integrity && ok.has_time && ok.samples == 7 && ok.p95_ms == 0.4 && ok.p99_ms == 0.5,
+           "verified probe keeps its samples");
+    const PublishedProbe cold = publish_probe(ProbeBlock::None, true, 0, 1, 1, 1);
+    expect(cold.integrity && !cold.has_time, "zero samples are not a timing result");
+
+    expect(classify_transport_failure("VK_EXT_external_memory_host missing on one or both adapters") ==
+               ProbeBlock::MissingExtension,
+           "classify missing extension");
+    expect(classify_transport_failure("Host import unsupported for transfer buffers") == ProbeBlock::UnsupportedTransferBuffer,
+           "classify unsupported buffer");
+    expect(classify_transport_failure("Transfer integrity failure") == ProbeBlock::CorruptOutput, "classify corrupt output");
+}
+
 void test_transport_choice() {
     TransportOffer offer;
     offer.staged_integrity = true;
@@ -341,6 +382,7 @@ int main() {
         test_http();
         test_process_bridge();
 #endif
+        test_transport_probe();
         test_transport_choice();
     } catch (const std::exception& ex) {
         std::cerr << "EXCEPTION " << ex.what() << "\n";
