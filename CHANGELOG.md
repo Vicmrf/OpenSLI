@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep the Windows clock header out of the Linux transport build.
 - Keep AES-GCM nonces unique across retries and restarts, and fail closed when key derivation fails. Scale only GPU execution in placement. Refuse blocked, cyclic, or out-of-range graph work.
 - Stress the requested adapter during `--link`, and cross-check PCIe generation, width, and utilization with `nvidia-smi --query-gpu` under load. Leave pattern fill and tail clearing outside transfer-only timing.
 - Register the runtime CLI tests only on Windows, where `opensli-runtime` is built.

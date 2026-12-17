@@ -1,11 +1,13 @@
 #include "paths.hpp"
 #include "../transport/copies.hpp"
 #include "../transport/probe.hpp"
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #define NOMINMAX
 #include <windows.h>
+#endif
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -399,11 +401,15 @@ ClockReport measure_clock(int adapter_index) {
         report.supported = true;
         report.max_deviation_ns = deviation;
         if (second[0] >= first[0]) report.device_delta_ns = static_cast<double>(second[0] - first[0]) * report.period_ns;
+#ifdef _WIN32
         LARGE_INTEGER frequency{};
         if (QueryPerformanceFrequency(&frequency) && frequency.QuadPart > 0 && second[1] >= first[1]) {
             report.host_delta_ns = static_cast<double>(second[1] - first[1]) * (1e9 / static_cast<double>(frequency.QuadPart));
         }
         report.note = "Device and query-performance-counter timestamps were sampled back to back. This is not input-to-photon.";
+#else
+        report.note = "The query-performance-counter domain is not used on this platform. This is not input-to-photon.";
+#endif
     } catch (const std::exception& ex) {
         report.error = ex.what();
         report.supported = false;
