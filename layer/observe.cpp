@@ -167,7 +167,7 @@ VKAPI_ATTR Fn VKAPI_CALL physicalProc(VkInstance i,const char* s){
 }
 }
 #ifdef _WIN32
-#define LAYER_EXPORT __declspec(dllexport)
+#define LAYER_EXPORT
 #else
 #define LAYER_EXPORT __attribute__((visibility("default")))
 #endif
