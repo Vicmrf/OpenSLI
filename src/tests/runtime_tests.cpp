@@ -1,6 +1,7 @@
 #include "../engine/passes.hpp"
 #include "../net/protocol.hpp"
 #include "../runtime/frame_gate.hpp"
+#include "../runtime/present_loop.hpp"
 #include "../runtime/frame_pool.hpp"
 #include "../runtime/interpolate.hpp"
 #include "../runtime/metadata.hpp"
@@ -470,6 +471,50 @@ void test_frame_gate() {
     expect(gate.evaluate(frame).action == GateAction::Present && gate.epoch() == 3, "sequence continues after the reset");
 }
 
+OwnedFrame consented(uint64_t id, uint64_t time_ns) {
+    OwnedFrame frame;
+    frame.consent = true;
+    frame.fence_signaled = true;
+    frame.width = 8;
+    frame.height = 8;
+    frame.frame_id = id;
+    frame.monotonic_ns = time_ns;
+    return frame;
+}
+
+void test_present_loop() {
+    PresentationLoop cold;
+    const LoopEvent blocked = cold.submit(consented(0, 1000), Frame{0, 100, 0}, 0, true);
+    expect(blocked.dropped && !blocked.presented && cold.pending() == 0 && cold.multiplier() == 1, "cold admit drops and lowers");
+    PresentationLoop unsupported;
+    unsupported.scheduler().observe(1, 1, 1);
+    const LoopEvent bypass = unsupported.submit(consented(0, 1000), Frame{0, 100, 0}, 0, false);
+    expect(bypass.bypassed && unsupported.pending() == 0 && unsupported.multiplier() == 1, "unsupported path bypasses");
+    PresentationLoop hidden;
+    warm(hidden.scheduler());
+    OwnedFrame no_consent = consented(0, 1000);
+    no_consent.consent = false;
+    const LoopEvent refused = hidden.submit(no_consent, Frame{0, 100, 0}, 0, true);
+    expect(refused.bypassed && hidden.pending() == 0 && hidden.multiplier() == 2, "gate bypass does not queue");
+
+    PresentationLoop loop;
+    warm(loop.scheduler());
+    const LoopEvent late = loop.submit(consented(0, 1000), Frame{0, 4, 0}, 0, true);
+    expect(late.dropped && loop.pending() == 0 && loop.multiplier() == 1, "tight deadline is not queued");
+    const LoopEvent recovered = loop.submit(consented(1, 2000), Frame{1, 40, 0}, 0, true);
+    expect(recovered.presented && loop.pending() == 1, "later frame is admitted");
+    const LoopEvent done = loop.finish(Frame{1, 40, 0}, 5);
+    expect(done.presented && loop.pending() == 0 && loop.multiplier() == 1, "on-time finish drains the queue");
+
+    PresentationLoop missed;
+    warm(missed.scheduler());
+    expect(missed.submit(consented(0, 1000), Frame{0, 40, 0}, 0, true).presented, "admit before a miss");
+    const LoopEvent overdue = missed.finish(Frame{0, 40, 0}, 41);
+    expect(overdue.presented && missed.pending() == 0 && missed.multiplier() == 1, "late finish removes the frame and lowers");
+    expect(missed.submit(consented(1, 2000), Frame{1, 40, 0}, 0, true).pending == 1, "queue accepts the next frame");
+    expect(missed.finish(Frame{1, 40, 0}, 1).pending == 0, "queue returns to empty");
+}
+
 void test_transport_choice() {
     TransportOffer offer;
     offer.staged_integrity = true;
@@ -501,6 +546,7 @@ int main() {
         test_process_bridge();
 #endif
         test_frame_gate();
+        test_present_loop();
         test_copy_window();
         test_transport_probe();
         test_transport_choice();

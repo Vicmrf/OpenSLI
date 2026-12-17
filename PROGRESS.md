@@ -39,6 +39,8 @@ Date: 17 December 2026. `build-cursor` Release, Visual Studio 17 2022. CTest 20/
 
 A later `GpuTests` present on the same adapter waited for the submit fence. Three mailbox frames, srgb8, median 0.2988 ms. One consented owned frame, median 0.9336 ms. A frame without consent bypassed and did not open a window. Neither number is input-to-photon latency.
 
+The CPU presentation loop was tested without a device. A cold or tight deadline is not queued, a late completion lowers the multiplier from 2 to 1, and an unsupported path bypasses with the queue left empty. A following frame can still be admitted.
+
 ## Bounded copies after `7ebe7a3`
 
 Linux Release passed 18/18 CTests including the new Vulkan transport test. The CPU test covers invalid limits, reuse, order, stale data and draining. Vulkan synchronization validation found no errors at depths 1–3 with llvmpipe, SwiftShader and a mixed pair. At each depth llvmpipe produced eight verified rows including shared import. The other configurations reported four staged rows and an unsupported import. A separate local fault test flipped one readback word in the middle of a three-slot run. The probe flagged copy 4 and suppressed all timings. The Windows test executable cross-compiled. Windows hardware results below predate this work.

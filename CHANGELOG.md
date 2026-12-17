@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Drop a simulated present when admission fails, lower the generated-frame multiplier after a miss, and bypass an unsupported path without queueing it.
 - Require explicit consent before an owned swapchain present. Bypass protected surfaces, other-process capture, bad crops, missing fences and stale frame ids. Reset history on a gap or a backwards timestamp.
 - Record the Windows copy-window run at in-flight depths 1, 2 and 3. Those times include readback.
 - Bound transport probes to one, two or three outstanding copies. Verify each sequence after its own fences and suppress timings on corruption. The new measurements include destination readback.

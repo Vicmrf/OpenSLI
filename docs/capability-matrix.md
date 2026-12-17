@@ -5,7 +5,7 @@ Original Windows evidence was recorded on 17 December 2026 from the local Window
 | Capability | State | Evidence |
 | --- | --- | --- |
 | Orbit v0.1 split benchmark | Now --strips --transport staged | `ctest` `split_frame` and `logic` passed. `--self-test` on this 5090: solo median 0.079 ms, 5% split median 0.349 ms, 320x180, 1 sample. Same adapter, so the split is a functional test and is slower. |
-| Presentation admission policy | Ported from `experimental/presentation_policy.py` | Python unittest and `RuntimeTests` passed. Cold start, full queue, deadline, reset, and an unsupported path all fail closed. |
+| Presentation admission policy | Ported from `experimental/presentation_policy.py` | Python unittest and `RuntimeTests` passed. Cold start, full queue, deadline, reset, and an unsupported path all fail closed. The simulated loop drops a miss, lowers its multiplier, and leaves the queue empty. |
 | Per-path percentiles | Implemented | Transfer, processing, and composition keep separate 95th percentiles. Admission still uses their sum, matching the Python reference. |
 | Fence-safe slot reuse | Implemented | `FramePool` tests: a slot is not reused until signaled, and a reset epoch cannot present an old slot. |
 | Bounded transfer probe | Measured on one Windows adapter | Commit `1c2193c`, RTX 5090. Depths 1, 2 and 3 each produced eight integrity passes, seven samples, and a peak equal to the requested depth. Times include destination readback and are not comparable to the serial rows below. Peer copy was not attempted. The full table is in PROGRESS.md. Linux llvmpipe also reached those peaks; SwiftShader used the staged fallback. |
