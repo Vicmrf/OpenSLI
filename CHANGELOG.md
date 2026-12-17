@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Register the runtime CLI tests only on Windows, where `opensli-runtime` is built.
 - Add a simulated placement, residency, profile, and async-graph layer. Presentation stays local, memory domains are not pooled, and a missing second GPU stays pending.
 - Exit 0 from `opensli-runtime --link` after a successful read. Select the staged-ladder adapters explicitly, and match each NVIDIA GPU by PCI address and UUID instead of taking the first device.
 - Sample PCIe generation and width at idle, under load, and after load. Keep a link baseline so a later narrower sample of the same adapter is degradation, and so a different identity is a replacement.
