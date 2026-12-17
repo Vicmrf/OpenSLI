@@ -109,6 +109,13 @@ public:
         have_ = false;
     }
 
+    // Remember a frame that was shown without queueing generated work.
+    // Does not start a new epoch; the caller already applied any reset.
+    void remember_shown(const OwnedFrame& frame) {
+        last_ = frame;
+        have_ = true;
+    }
+
     int epoch() const { return epoch_; }
 
 private:

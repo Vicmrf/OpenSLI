@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep one Vulkan swapchain open for deadline scheduling. Show the native frame while calibrating or when a deadline would be missed, and count queued, completed and missed work separately.
+- Time native present, primary post and the present of that post output on the same 320x180 source. Helper post stays off until a second physical GPU is measured.
+
 - Count simulated admission separately from on-time completion. Cancel stale work after a reset and discard timing samples on layout changes or loss of support.
 - Keep one frame gate per stream, including the Windows --present probe. Check the input length, upload only the selected crop and bypass HDR on this SDR presenter.
 

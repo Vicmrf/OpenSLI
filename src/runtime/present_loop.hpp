@@ -13,6 +13,15 @@ struct LoopEvent {
     int pending = 0;
 };
 
+enum class ScheduleDisposition { Bypass, Calibrating, Missed, Admitted };
+
+// Admission failure before 20 samples is calibration, not a late frame.
+inline ScheduleDisposition disposition(const LoopEvent& event, bool estimate_finite) {
+    if (event.admitted) return ScheduleDisposition::Admitted;
+    if (event.dropped) return estimate_finite ? ScheduleDisposition::Missed : ScheduleDisposition::Calibrating;
+    return ScheduleDisposition::Bypass;
+}
+
 // Simulated presentation. The scheduler still owns admission. This loop does not
 // open a device. A miss lowers the generated-frame multiplier and never leaves
 // the rejected frame queued.
@@ -23,6 +32,14 @@ public:
     Scheduler& scheduler() { return scheduler_; }
     int multiplier() const { return multiplier_; }
     int pending() const { return scheduler_.pending(); }
+
+    // Epoch the next submit will require. Evaluates a copy and does not commit.
+    int gate_epoch_for(const OwnedFrame& owned) const {
+        FrameGate candidate = gate_;
+        return candidate.evaluate(owned).epoch;
+    }
+
+    void remember_shown(const OwnedFrame& owned) { gate_.remember_shown(owned); }
 
     LoopEvent submit(const OwnedFrame& owned, const Frame& frame, double now_ms, bool supported) {
         LoopEvent event;

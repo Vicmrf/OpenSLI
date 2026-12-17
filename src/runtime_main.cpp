@@ -16,6 +16,7 @@ void usage() {
               << "  --devices\n"
               << "  --transport [--in-flight 1|2|3]\n"
               << "  --present\n"
+              << "  --pace\n"
               << "  --manage\n"
               << "The Orbit benchmark remains OpenSLI.exe.\n";
 }
@@ -26,6 +27,7 @@ int main(int argc, char** argv) {
         bool manage = false;
         bool transport = false;
         bool present = false;
+        bool pace = false;
         uint32_t depth = 0;
         for (int i = 1; i < argc; ++i) {
             const std::string arg = argv[i];
@@ -42,6 +44,7 @@ int main(int argc, char** argv) {
                 depth = static_cast<uint32_t>(value[0] - '0');
             }
             else if (arg == "--present") present = true;
+            else if (arg == "--pace") pace = true;
             else if (arg == "--help") {
                 usage();
                 return 0;
@@ -75,7 +78,17 @@ int main(int argc, char** argv) {
                       << " frames " << stats.frames << "\n"
                       << stats.detail << "\n";
         }
-        if (!manage) return (transport || present) ? 0 : 2;
+        if (pace) {
+            const auto pixels = opensli::render_primary_frame(320, 180);
+            const opensli::MatchedPresent matched = opensli::measure_matched_present(pixels, 320, 180, 30);
+            std::cout << opensli::format_matched_present(matched);
+            const opensli::PaceReport live = opensli::demonstrate_live_schedule(pixels, &matched.primary_frame);
+            std::cout << opensli::format_pace(live);
+            if (matched.helper_post || matched.native_present.frames != 30 || live.completed < 1 || live.native_fallback < 1) {
+                return 1;
+            }
+        }
+        if (!manage) return (transport || present || pace) ? 0 : 2;
         const std::string json =
             std::string("{\"status\":\"ok\",\"version\":\"") + OPENSLI_VERSION_STRING +
             "\",\"cable\":\"unknown (cable not detected)\",\"input_to_photon\":\"not instrumented\"}";

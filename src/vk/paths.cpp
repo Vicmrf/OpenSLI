@@ -1,6 +1,7 @@
 #include "paths.hpp"
 #include "../transport/copies.hpp"
 #include "../transport/probe.hpp"
+#include <chrono>
 #include <cstring>
 #include <sstream>
 
@@ -37,16 +38,20 @@ bool has_extension(VkPhysicalDevice device, const char* name) {
     return false;
 }
 
-Pixels load_shader() {
-    std::ifstream file("orbit.spv", std::ios::binary | std::ios::ate);
-    if (!file) throw std::runtime_error("orbit.spv is not in the working directory");
+Pixels load_spirv(const char* name) {
+    std::ifstream file(name, std::ios::binary | std::ios::ate);
+    if (!file) throw std::runtime_error(std::string(name) + " is not in the working directory");
     const auto bytes = static_cast<std::streamoff>(file.tellg());
-    if (bytes < 20 || bytes > 2000000 || bytes % 4) throw std::runtime_error("orbit.spv is damaged");
+    if (bytes < 20 || bytes > 2000000 || bytes % 4) throw std::runtime_error(std::string(name) + " is damaged");
     Pixels code(static_cast<size_t>(bytes) / 4);
     file.seekg(0);
     file.read(reinterpret_cast<char*>(code.data()), bytes);
-    if (!file || code[0] != 0x07230203) throw std::runtime_error("orbit.spv is not SPIR-V");
+    if (!file || code[0] != 0x07230203) throw std::runtime_error(std::string(name) + " is not SPIR-V");
     return code;
+}
+
+Pixels load_shader() {
+    return load_spirv("orbit.spv");
 }
 
 PathMeasurement make_row(const char* name, uint64_t bytes, const char* direction, bool same, uint32_t pattern,
@@ -201,6 +206,36 @@ std::string format_transport_report(const TransportReport& report) {
     out << "cable unknown (cable not detected)\n";
     out << "input_to_photon not instrumented\n";
     return out.str();
+}
+
+PrimaryPost repeat_primary_post(const std::vector<uint32_t>& source, uint32_t width, uint32_t height, int frames) {
+    if (frames < 1 || frames > 60 || !width || !height || source.size() != static_cast<size_t>(width) * height) {
+        throw std::runtime_error("bad matched present");
+    }
+    Instance instance;
+    auto adapters = enumerate(instance.i);
+    if (adapters.empty()) throw std::runtime_error("no Vulkan device");
+    PrimaryPost result;
+    result.adapters = static_cast<int>(adapters.size());
+    const Pixels code = load_spirv("post.spv");
+    Device device(adapters[0], width, height, 1);
+    device.historyBytes = 8ull * width * height;
+    device.init(code);
+    std::chrono::steady_clock::time_point previous{};
+    for (int i = 0; i < frames; ++i) {
+        const auto began = std::chrono::steady_clock::now();
+        device.post(source, 1, 1, 0, true, {});
+        result.pixels = device.collect();
+        const auto ended = std::chrono::steady_clock::now();
+        result.samples.push_back(std::chrono::duration<double, std::milli>(ended - began).count());
+        if (i) result.intervals.push_back(std::chrono::duration<double, std::milli>(ended - previous).count());
+        previous = ended;
+        for (auto& pixel : result.pixels) {
+            if ((pixel >> 24) != 1u) throw std::runtime_error("Post identity error");
+            pixel |= 0xff000000u;
+        }
+    }
+    return result;
 }
 
 }  // namespace opensli

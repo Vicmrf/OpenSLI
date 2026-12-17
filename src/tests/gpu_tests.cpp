@@ -102,6 +102,21 @@ int main() {
         accepted.crop_h = 144;
         const auto cropped = opensli::present_owned(gate, pixels, accepted, 1);
         if (!cropped.present.presented || !cropped.history_reset || cropped.epoch != 1) ++failures;
+        const opensli::MatchedPresent matched = opensli::measure_matched_present(pixels, 320, 180, 30);
+        std::cout << opensli::format_matched_present(matched);
+        if (matched.helper_post || matched.adapters < 1 || matched.native_present.frames != 30 ||
+            matched.primary_post.frames != 30 || matched.primary_present.frames != 30 ||
+            matched.native_present.median_ms <= 0 || matched.primary_post.median_ms <= 0 ||
+            matched.primary_present.median_ms <= 0) {
+            ++failures;
+        }
+        const opensli::PaceReport pace = opensli::demonstrate_live_schedule(pixels, &matched.primary_frame);
+        std::cout << opensli::format_pace(pace);
+        if (pace.bypassed < 4 || pace.calibrating < 21 || pace.missed < 1 || pace.queued < 1 ||
+            pace.completed < 1 || pace.native_fallback < 22 || pace.processed_presents < 1 ||
+            pace.swapchains < 2 || pace.presented != pace.native_fallback + pace.queued) {
+            ++failures;
+        }
     } catch (const std::exception& ex) {
         std::cerr << "present failed: " << ex.what() << "\n";
         ++failures;

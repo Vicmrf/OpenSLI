@@ -4,7 +4,23 @@ Branch: `develop/presentation-runtime`. Do not merge to `main` or tag v1.0 from 
 
 ## Current work
 
-Follow [the roadmap](ROADMAP.md). Rebuild the latest development commit on Windows and rerun the full suite, including the updated owned-frame tests. Then connect deadline admission to a persistent swapchain with a native fallback. Windows display ownership and real cross-adapter performance still require physical tests.
+Follow [the roadmap](ROADMAP.md). The persistent swapchain and the one-adapter native versus primary-post timings below are in the branch. Helper post, a second display and peer DMA still need physical hardware.
+
+## Windows persistent swapchain
+
+Date: 17 December 2026. `build-cursor` Release. Fast-forwarded to `728c240` before these edits. CTest passed 20/20 in 12.71 seconds at that commit, then 20/20 in 13.89 seconds after the swapchain work. One adapter: NVIDIA GeForce RTX 5090, 32187 MiB, API 1.4. The figures below are from one later `GpuTests` invocation of that same binary, not from the CTest log. Mailbox, srgb8. Peer copy was not attempted. None of these times are input-to-photon.
+
+The live schedule kept one swapchain for the calibration frames, the predicted miss and the admitted frame, then opened a second after a 256x144 crop. Queued 1, completed 1, missed 1, calibrating 21, native fallback 22, bypassed 4, presented 23, processed presents 1. Present-call median/p95/p99 0.1826/1.0072/1.3524 ms. Loop-interval median/p95/p99 0.2241/0.3071/0.3651 ms. The interval includes host upload, the present return and the completion-fence wait.
+
+The matched run used the same 320x180 source for 30 repeats on one swapchain. Primary post is `post.comp` sharpen and includes readback. The following present-call series does not include that readback. They are separate instruments. Helper post was not run.
+
+| Path | Median / p95 / p99 (ms) | Interval median / p95 / p99 (ms) |
+| --- | --- | --- |
+| Native present | 0.1579 / 0.5429 / 0.931 | 0.174 / 0.6971 / 0.7042 |
+| Primary post, readback included | 0.1667 / 0.5282 / 1.4071 | 0.1813 / 0.5054 / 0.544 |
+| Present of the post output | 0.0617 / 0.1258 / 0.1397 | 0.0962 / 0.2023 / 1.3695 |
+
+The same invocation presented 3 owned frames at median 0.3427 ms and one consented frame at 0.8522 ms. An earlier run's 0.2988 ms and 0.9336 ms figures stay in the matrix as that earlier run.
 
 ## Review of `1e701de`
 
@@ -110,8 +126,8 @@ On Linux the original runtime passed 4/4 CTests and 6/6 Python policy cases. Wit
 
 - Second physical GPU, USB4, and OCuLink comparison
 - Peer-copy integrity check
-- Windows validation of the bounded probe at depths 1, 2 and 3
-- Physical validation of the GPU upscaler and Windows playback window
+- Helper post on a second physical GPU. The one-adapter native and primary-post timings are not that comparison
+- Physical validation of upscale quality, a second display location, and playback on two adapters
 - Capturing another process, or an implicit Vulkan layer
 - A llama.cpp timing run (no model is configured)
 - Tagging or merging v1.0

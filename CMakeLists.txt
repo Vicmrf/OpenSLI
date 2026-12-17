@@ -94,7 +94,7 @@ target_include_directories(opensli-runtime PRIVATE include src)
 if(WIN32)
     target_link_libraries(opensli-runtime PRIVATE ws2_32)
 endif()
-target_sources(opensli-runtime PRIVATE src/vk/paths.cpp src/vk/present.cpp src/dx12/probe.cpp src/service/process.cpp)
+target_sources(opensli-runtime PRIVATE src/vk/paths.cpp src/vk/present.cpp src/vk/matched.cpp src/dx12/probe.cpp src/service/process.cpp)
 target_link_libraries(opensli-runtime PRIVATE Vulkan::Vulkan d3d12 dxgi user32)
 if(OPENSLI_VULKAN_LIB)
     add_dependencies(opensli-runtime opensli_vulkan_import)
@@ -105,6 +105,7 @@ add_executable(GpuTests
     src/tests/gpu_tests.cpp
     src/vk/paths.cpp
     src/vk/present.cpp
+    src/vk/matched.cpp
     src/dx12/probe.cpp)
 opensli_cxx(GpuTests)
 target_link_libraries(GpuTests PRIVATE Vulkan::Vulkan d3d12 dxgi user32)

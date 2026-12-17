@@ -560,6 +560,18 @@ void test_present_loop() {
            "unsupported path cancels pending work");
     expect(!stream.finish(fresh, 8).presented && !std::isfinite(stream.scheduler().estimate()),
            "lost path invalidates completion and calibration");
+
+    PresentationLoop native;
+    const LoopEvent cold_drop = native.submit(consented(1, 1000), Frame{1, 100, 0}, 0, true);
+    expect(disposition(cold_drop, std::isfinite(native.scheduler().estimate())) == ScheduleDisposition::Calibrating,
+           "cold failure is calibration");
+    native.remember_shown(consented(1, 1000));
+    expect(native.submit(consented(1, 1500), Frame{1, 100, 0}, 0, true).bypassed, "shown native frame stays in history");
+    warm(native.scheduler());
+    const LoopEvent predicted = native.submit(consented(2, 2000), Frame{2, 0, 0}, 0, true);
+    expect(disposition(predicted, std::isfinite(native.scheduler().estimate())) == ScheduleDisposition::Missed,
+           "a finite estimate turns a rejected deadline into a miss");
+    expect(native.pending() == 0, "a predicted miss is not queued");
 }
 
 void test_transport_choice() {

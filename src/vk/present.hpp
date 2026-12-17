@@ -1,5 +1,6 @@
 #pragma once
 #include "../runtime/frame_gate.hpp"
+#include "../runtime/present_loop.hpp"
 #include <cstdint>
 #include <cstddef>
 #include <vector>
@@ -51,5 +52,79 @@ struct OwnedPresentResult {
 // median_ms ends at vkQueuePresentKHR return. The submit fence is waited separately.
 OwnedPresentResult present_owned(FrameGate& gate, const std::vector<uint32_t>& pixels,
                                  const OwnedFrame& frame, int repeats);
+
+// One window, device and swapchain. Destroying it is the only teardown.
+class PersistentSwapchain {
+public:
+    PersistentSwapchain(uint32_t width, uint32_t height);
+    ~PersistentSwapchain();
+    PersistentSwapchain(const PersistentSwapchain&) = delete;
+    PersistentSwapchain& operator=(const PersistentSwapchain&) = delete;
+    uint32_t width() const;
+    uint32_t height() const;
+    void upload(const SdrView& view);
+    // Submit through vkQueuePresentKHR return. The completion fence is waited before return.
+    double present();
+    const PresentStats& info() const;
+
+private:
+    struct State;
+    State* state_;
+};
+
+struct ScheduledFrame {
+    OwnedFrame owned;
+    const std::vector<uint32_t>* native = nullptr;
+    const std::vector<uint32_t>* processed = nullptr;
+    double now_ms = 0;
+    double deadline_ms = 0;
+};
+
+struct PaceReport {
+    int queued = 0;
+    int completed = 0;
+    int missed = 0;
+    int calibrating = 0;
+    int native_fallback = 0;
+    int bypassed = 0;
+    int presented = 0;
+    int processed_presents = 0;
+    int swapchains = 0;
+    int multiplier = 1;
+    int epoch = 0;
+    double present_median_ms = 0;
+    double present_p95_ms = 0;
+    double present_p99_ms = 0;
+    double interval_median_ms = 0;
+    double interval_p95_ms = 0;
+    double interval_p99_ms = 0;
+    std::string color;
+    std::string mode;
+    std::string detail;
+};
+
+struct PresentPath {
+    int frames = 0;
+    double median_ms = 0;
+    double p95_ms = 0;
+    double p99_ms = 0;
+    double interval_median_ms = 0;
+    double interval_p95_ms = 0;
+    double interval_p99_ms = 0;
+};
+
+// Times repeated presents of one image. Intervals cover upload, submit, present return and the fence wait.
+PresentPath present_repeated(PersistentSwapchain& swap, const std::vector<uint32_t>& pixels, int frames);
+PresentPath summarize_times(std::vector<double> samples, std::vector<double> intervals);
+
+// Deadline policy on one swapchain. A rejected generated frame is shown as the native image.
+// HDR, a short buffer, a bad crop and a stale id do not present. A crop extent recreates the swapchain.
+PaceReport present_scheduled(PresentationLoop& loop, const std::vector<ScheduledFrame>& frames);
+
+// Measured calibration presents, then one predicted miss and one admitted frame.
+// `processed` is optional and is used only for the admitted frame when its view matches.
+PaceReport demonstrate_live_schedule(const std::vector<uint32_t>& pixels, const std::vector<uint32_t>* processed);
+
+std::string format_pace(const PaceReport& report);
 
 }  // namespace opensli
