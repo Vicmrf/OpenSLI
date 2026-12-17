@@ -104,7 +104,8 @@ int main(int argc, char** argv) {
                 const opensli::MovingScene moving = opensli::present_moving_scene(320, 180, 20, rate);
                 std::cout << opensli::format_moving_scene(moving);
                 if (matched.helper_post || matched.native_present.frames != 30 || moving.cycles.helper_post ||
-                    !moving.order_ok || moving.identity_native != 20 || moving.identity_post_source != 20 ||
+                    !moving.order_ok || !moving.output_ok || moving.mixed_checked != 4 ||
+                    moving.identity_native != 20 || moving.identity_post_source != 20 ||
                     moving.chronological != 40) {
                     failed = true;
                 }

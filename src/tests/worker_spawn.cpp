@@ -104,7 +104,6 @@ int main() {
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
     CloseHandle(read_pipe);
-    WSACleanup();
     opensli::WorkerResponse response = opensli::decode_response(message.data(), sizeof(header) + got);
     const size_t expect = 320ull * 180ull * 4ull * 2ull / 20ull;
     bool nonzero = false;
@@ -115,6 +114,120 @@ int main() {
         return 1;
     }
     std::cout << "worker payload " << response.payload.size() << " bytes on 127.0.0.1:" << port << "\n";
+
+    auto spawn = [&](const std::wstring& args, PROCESS_INFORMATION& child, HANDLE& pipe, std::string& text) {
+        SECURITY_ATTRIBUTES inherited = security;
+        HANDLE child_write = nullptr;
+        if (!CreatePipe(&pipe, &child_write, &inherited, 0)) return false;
+        SetHandleInformation(pipe, HANDLE_FLAG_INHERIT, 0);
+        STARTUPINFOW info{};
+        info.cb = sizeof(info);
+        info.dwFlags = STARTF_USESTDHANDLES;
+        info.hStdOutput = child_write;
+        info.hStdError = child_write;
+        std::wstring line = L"\"" + exe + L"\" " + args;
+        const BOOL created = CreateProcessW(exe.c_str(), line.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, dir.c_str(), &info, &child);
+        CloseHandle(child_write);
+        if (!created) return false;
+        const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (std::chrono::steady_clock::now() < limit && text.find('\n') == std::string::npos) {
+            DWORD available = 0;
+            if (PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr) && available) {
+                std::string chunk(available, '\0');
+                DWORD read = 0;
+                if (ReadFile(pipe, chunk.data(), available, &read, nullptr)) {
+                    chunk.resize(read);
+                    text += chunk;
+                }
+            } else if (WaitForSingleObject(child.hProcess, 50) == WAIT_OBJECT_0) break;
+        }
+        DWORD available = 0;
+        if (PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr) && available) {
+            std::string chunk(available, '\0');
+            DWORD read = 0;
+            if (ReadFile(pipe, chunk.data(), available, &read, nullptr)) {
+                chunk.resize(read);
+                text += chunk;
+            }
+        }
+        return true;
+    };
+    PROCESS_INFORMATION blocked{};
+    HANDLE blocked_pipe = nullptr;
+    std::string blocked_text;
+    if (!spawn(L"--once --lan --token 0011223344556677", blocked, blocked_pipe, blocked_text)) return 1;
+    WaitForSingleObject(blocked.hProcess, 5000);
+    DWORD blocked_code = 0;
+    GetExitCodeProcess(blocked.hProcess, &blocked_code);
+    CloseHandle(blocked.hThread);
+    CloseHandle(blocked.hProcess);
+    CloseHandle(blocked_pipe);
+    if (blocked_code == 0 || blocked_text.find("listening") != std::string::npos ||
+        blocked_text.find("authenticated encryption") == std::string::npos) {
+        std::cerr << "lan worker was not refused\n" << blocked_text;
+        return 1;
+    }
+
+    PROCESS_INFORMATION replay_process{};
+    HANDLE replay_pipe = nullptr;
+    std::string replay_text;
+    if (!spawn(L"--token 0011223344556677", replay_process, replay_pipe, replay_text) ||
+        replay_text.find("listening ") == std::string::npos) {
+        std::cerr << "replay worker did not listen\n" << replay_text;
+        if (replay_process.hProcess) TerminateProcess(replay_process.hProcess, 1);
+        return 1;
+    }
+    const int replay_port = std::stoi(replay_text.substr(replay_text.rfind(' ') + 1));
+    auto exchange = [&](uint32_t tick, opensli::WorkerResponse& reply) {
+        SOCKET client = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        DWORD wait_ms = 20000;
+        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<char*>(&wait_ms), sizeof(wait_ms));
+        sockaddr_in endpoint = address;
+        endpoint.sin_port = htons(static_cast<u_short>(replay_port));
+        if (connect(client, reinterpret_cast<sockaddr*>(&endpoint), sizeof(endpoint)) != 0) {
+            closesocket(client);
+            return false;
+        }
+        opensli::OrbitJob again = job;
+        again.tick = tick;
+        auto bytes = opensli::encode_request(token, sizeof(token), again);
+        send(client, reinterpret_cast<const char*>(bytes.data()), static_cast<int>(bytes.size()), 0);
+        uint8_t head[20];
+        size_t have = 0;
+        while (have < sizeof(head)) {
+            const int n = recv(client, reinterpret_cast<char*>(head + have), static_cast<int>(sizeof(head) - have), 0);
+            if (n <= 0) {
+                closesocket(client);
+                return false;
+            }
+            have += static_cast<size_t>(n);
+        }
+        const uint32_t size = head[16] | (head[17] << 8) | (head[18] << 16) | (head[19] << 24);
+        std::vector<uint8_t> body(sizeof(head) + size);
+        std::memcpy(body.data(), head, sizeof(head));
+        have = 0;
+        while (have < size) {
+            const int n = recv(client, reinterpret_cast<char*>(body.data() + sizeof(head) + have), static_cast<int>(size - have), 0);
+            if (n <= 0) break;
+            have += static_cast<size_t>(n);
+        }
+        closesocket(client);
+        reply = opensli::decode_response(body.data(), sizeof(head) + have);
+        return true;
+    };
+    opensli::WorkerResponse first_live;
+    opensli::WorkerResponse repeated;
+    const bool live_ok = exchange(3, first_live) && exchange(3, repeated);
+    TerminateProcess(replay_process.hProcess, 1);
+    CloseHandle(replay_process.hThread);
+    CloseHandle(replay_process.hProcess);
+    CloseHandle(replay_pipe);
+    if (!live_ok || first_live.status != opensli::WorkerStatus::Ok || first_live.payload.size() != expect ||
+        repeated.status != opensli::WorkerStatus::Auth || !repeated.payload.empty()) {
+        std::cerr << "replay status " << static_cast<int>(repeated.status) << " bytes " << repeated.payload.size() << "\n";
+        return 1;
+    }
+    WSACleanup();
     std::cout << "PASS worker\n";
     return 0;
 }

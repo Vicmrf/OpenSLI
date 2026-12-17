@@ -128,7 +128,8 @@ int main() {
             const opensli::MatchedPresent& cycles = scene.cycles;
             const int parts = cycles.processed_on_time + cycles.processed_late + cycles.predicted_fallback +
                               cycles.fallback_after_post;
-            if (!scene.order_ok || scene.hz != hz || scene.identity_native != 20 || scene.identity_post_source != 20 ||
+            if (!scene.order_ok || !scene.output_ok || scene.mixed_checked != 4 || scene.hz != hz ||
+                scene.identity_native != 20 || scene.identity_post_source != 20 ||
                 scene.chronological != 40 || cycles.helper_post || cycles.budget_ms <= low || cycles.budget_ms >= high ||
                 cycles.native_total.frames != 20 || cycles.primary_total.frames != 20 || cycles.native_total.median_ms <= 0 ||
                 cycles.primary_total.median_ms <= 0 || parts != 20 ||

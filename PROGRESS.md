@@ -4,7 +4,22 @@ Branch: `develop/presentation-runtime`. Do not merge to `main` or tag v1.0 from 
 
 ## Current work
 
-Follow [the roadmap](ROADMAP.md). Marker identity, plane checks, model residency, and session replay are tested. Encrypted worker transport is the next software task. Helper post, a second display, and peer DMA still require physical validation.
+Follow [the roadmap](ROADMAP.md). Processed-output identity, the 5% offload rule, loopback-only workers, and depth-ramp rejection are tested. Encrypted worker transport is the next software task. Helper post, a second display, and peer DMA still require physical validation.
+
+## Processed output and both deadlines
+
+Date: 17 December 2026. `build-cursor` Release, one RTX 5090, mailbox, srgb8. CTest passed 20/20 in 14.06 seconds. `opensli-runtime --pace --hz 60` and `--hz 120` each exited 0. A CPU simulation of 20 frozen outputs records 19 duplicates and fails order at both deadlines. Distinct outputs pass. These times are not a speedup and not input-to-photon. Helper post was not run. Peer copy was not attempted.
+
+Moving scene, identity taken from the collected shader output. Both runs reported identity 20/20, chronological 40, order intact, output intact, and 4 mixed fallback checks.
+
+| Budget | Native total median / p95 / p99 (ms) | Primary total median / p95 / p99 (ms) | On time |
+| --- | --- | --- | --- |
+| 16.6667 ms | 0.165850 / 0.341600 / 0.367900 | 0.520400 / 0.839400 / 0.921100 | 20 |
+| 8.33333 ms | 0.202550 / 0.337700 / 0.564700 | 0.553200 / 0.853700 / 1.031200 | 20 |
+
+Static 30-frame totals from the same two processes: at 16.6667 ms, native 0.131300/0.331000/0.358600 and primary 0.459700/0.740500/0.953000. At 8.33333 ms, native 0.191900/0.406700/0.578200 and primary 0.499450/0.728700/0.786500. Processed on time was 30 in both static trials.
+
+`PassList::admit` rejects a remote p95 of 100 ms against a local p95 of 102 ms. It admits 106 ms local, which is at least 5% above that remote sample. An all-zero depth plane fails `check_planes`. The worker binds 127.0.0.1, refuses `--lan`, rejects a repeated nonce, and can accept a later nonce after a timeout. Authenticated encryption is not implemented, so non-loopback stays off.
 
 ## Marker identity
 

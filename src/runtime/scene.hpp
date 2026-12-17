@@ -75,6 +75,78 @@ inline bool accept_scene_frame(const std::vector<uint32_t>& image, uint32_t widt
     return true;
 }
 
+enum class OutputFault { Ok, Duplicate, Stale, Corrupt, Reordered };
+
+// post.comp writes 1 + (tick % 127) into every alpha byte. Tick is the frame index.
+inline int processed_tag_index(const std::vector<uint32_t>& image) {
+    if (image.empty()) return -1;
+    const uint32_t tag = image[0] >> 24;
+    if (tag < 1u || tag > 127u) return -1;
+    for (uint32_t pixel : image) {
+        if ((pixel >> 24) != tag) return -1;
+    }
+    return static_cast<int>(tag - 1u);
+}
+
+inline bool processed_rgb_differs(const std::vector<uint32_t>& output, const std::vector<uint32_t>& source) {
+    if (output.empty() || output.size() != source.size()) return false;
+    for (size_t i = 0; i < output.size(); ++i) {
+        if ((output[i] & 0x00ffffffu) != (source[i] & 0x00ffffffu)) return true;
+    }
+    return false;
+}
+
+// The index comes from the shader tag on the collected buffer. Identical color
+// to the previous output is a duplicate even when the tag advances. A repeated
+// tag, an older tag, a mismatched tag, or an unchanged source is not a new frame.
+inline OutputFault classify_processed_output(const std::vector<uint32_t>& output, int expected_index, int previous_index,
+                                            const std::vector<uint32_t>* source,
+                                            const std::vector<uint32_t>* previous_output = nullptr) {
+    const int found = processed_tag_index(output);
+    if (found < 0 || expected_index < 0) return OutputFault::Corrupt;
+    if (previous_output && !processed_rgb_differs(output, *previous_output)) return OutputFault::Duplicate;
+    if (source && !processed_rgb_differs(output, *source)) return OutputFault::Stale;
+    if (previous_index >= 0 && found == previous_index) return OutputFault::Duplicate;
+    if (found < expected_index) return OutputFault::Stale;
+    if (found != expected_index) return OutputFault::Reordered;
+    return OutputFault::Ok;
+}
+
+struct ProcessedOrder {
+    bool order_ok = false;
+    int accepted = 0;
+    int duplicates = 0;
+    int hz = 0;
+};
+
+// CPU check of collected outputs. The loop index is not an identity.
+// A frozen buffer repeated for the remaining frames fails at either deadline.
+inline ProcessedOrder simulate_processed_order(int hz, const std::vector<std::vector<uint32_t>>& outputs) {
+    ProcessedOrder result;
+    result.hz = hz;
+    double budget = 0;
+    if (!refresh_budget_ms(hz, budget) || outputs.size() < 20 || outputs.size() > 60) return result;
+    FrameOrder order;
+    int previous_index = -1;
+    for (size_t i = 0; i < outputs.size(); ++i) {
+        const std::vector<uint32_t>* prior = i == 0 ? nullptr : &outputs[i - 1];
+        const OutputFault fault = classify_processed_output(outputs[i], static_cast<int>(i), previous_index, nullptr, prior);
+        if (fault == OutputFault::Duplicate) ++result.duplicates;
+        if (fault != OutputFault::Ok) {
+            order.ok = false;
+            continue;
+        }
+        const int found = processed_tag_index(outputs[i]);
+        const int before = order.accepted;
+        order.observe(found);
+        if (!order.ok || order.accepted != before + 1) continue;
+        previous_index = found;
+        ++result.accepted;
+    }
+    result.order_ok = order.ok && result.duplicates == 0 && result.accepted == static_cast<int>(outputs.size());
+    return result;
+}
+
 enum class ProfileBlock { Allow, Peer, Helper, Hdr, Vrr, Refresh, Fullscreen, Monitor };
 
 // Fail closed for paths this process cannot prove. Peer stays off until a

@@ -85,12 +85,7 @@ inline CompatFault check_planes(const CompatPlanes& planes) {
                 return CompatFault::Motion;
         }
     }
-    if (planes.depth) {
-        for (size_t i = 0; i < count; ++i) {
-            if (planes.motion_dx && hud_pixel(planes.motion_dx[i])) continue;
-            (void)planes.depth[i];
-        }
-    }
+    if (planes.depth && !depth_ramp_ok(planes.depth, static_cast<int>(count))) return CompatFault::Depth;
     if (planes.overlay) {
         if (planes.overlay_w <= 0 || planes.overlay_h <= 0 || planes.overlay_x < 0 || planes.overlay_y < 0)
             return CompatFault::Overlay;

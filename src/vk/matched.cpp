@@ -82,7 +82,9 @@ std::string format_moving_scene(const MovingScene& scene) {
         << " identity_native " << scene.identity_native
         << " identity_post_source " << scene.identity_post_source
         << " chronological " << scene.chronological
-        << " order_ok " << (scene.order_ok ? "yes" : "no") << "\n"
+        << " order_ok " << (scene.order_ok ? "yes" : "no")
+        << " output_ok " << (scene.output_ok ? "yes" : "no")
+        << " mixed_checked " << scene.mixed_checked << "\n"
         << format_matched_present(scene.cycles);
     return out.str();
 }

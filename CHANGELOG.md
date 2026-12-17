@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Reject a frozen sharpened sequence. Nineteen duplicate outputs fail order at both 60 and 120 Hz deadlines.
+- Require a 5% measured advantage in pass admission. A 100 ms remote p95 does not beat a 102 ms local p95.
+- Keep the worker on loopback until authenticated encryption exists. Replay protection and timeout recovery run in the worker.
+- Reject an all-zero depth plane in the display check.
 - Recover moving-scene identity from the marker pixel and reject a repeated, skipped, duplicated, or misplaced frame.
 - Check SDR motion limits, HUD edges, depth ramps, overlay bounds, and screenshot size. Keep monitor loss fail-closed.
 - Track inference residency separately from the frame-time budget. Refuse ComfyUI workflow submission.

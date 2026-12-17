@@ -88,6 +88,8 @@ struct MovingScene {
     int identity_post_source = 0;
     int chronological = 0;
     bool order_ok = false;
+    bool output_ok = false;
+    int mixed_checked = 0;
 };
 
 // The same generated frames feed native and primary. Identity counts measured

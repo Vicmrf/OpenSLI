@@ -208,7 +208,19 @@ void test_service_and_passes() {
     read_pass.output_bytes = read_pass.output_budget = 4096;
     read_pass.local_p95_ms = 5;
     expect(!passes.admit(read_pass, scheduler, 0), "local wins ties");
+    read_pass.local_p95_ms = 5.2;
+    expect(!passes.admit(read_pass, scheduler, 0), "advantage under 5 percent stays local");
     read_pass.local_p95_ms = 10;
+    Scheduler remote(2, 0);
+    for (int i = 0; i < 20; ++i) remote.observe(100, 0, 0);
+    PassList narrow;
+    Pass thin = read_pass;
+    thin.local_p95_ms = 102;
+    thin.deadline_ms = 1000;
+    thin.output_budget = 4096;
+    expect(std::fabs(remote.estimate() - 100.0) < 1e-9 && !narrow.admit(thin, remote, 0), "100 ms remote versus 102 ms local stays local");
+    thin.local_p95_ms = 106;
+    expect(narrow.admit(thin, remote, 0), "5 percent remote advantage is admitted");
     read_pass.output_budget = 4095;
     expect(!passes.admit(read_pass, scheduler, 0), "oversize output");
     read_pass.output_budget = 4096;
@@ -627,6 +639,33 @@ void test_scene_and_profile() {
     misplaced[0] = 0xff101418u;
     misplaced[1] = 0xff000000u;
     expect(scene_marker_index(misplaced, 4, 3) < 0, "a marker in the wrong pixel is rejected");
+
+    auto tagged = [](int index, uint32_t rgb) {
+        std::vector<uint32_t> image(4, (static_cast<uint32_t>(index + 1) << 24) | rgb);
+        return image;
+    };
+    const auto source = moving_scene_frame(1, 2, 2);
+    auto fresh = tagged(1, 0x00111111u);
+    expect(classify_processed_output(fresh, 1, -1, &source) == OutputFault::Ok, "processed tag identifies the frame");
+    expect(classify_processed_output(fresh, 1, 1, &source) == OutputFault::Duplicate, "duplicate processed output");
+    expect(classify_processed_output(tagged(0, 0x00111111u), 1, -1, &source) == OutputFault::Stale, "stale processed output");
+    auto unchanged = source;
+    for (auto& pixel : unchanged) pixel = (2u << 24) | (pixel & 0x00ffffffu);
+    expect(classify_processed_output(unchanged, 1, -1, &source) == OutputFault::Stale, "unprocessed buffer is stale");
+    fresh[1] = (3u << 24) | 0x00111111u;
+    expect(classify_processed_output(fresh, 1, -1, &source) == OutputFault::Corrupt, "corrupted processed tag");
+    expect(classify_processed_output(tagged(3, 0x00111111u), 1, -1, &source) == OutputFault::Reordered, "reordered processed output");
+
+    std::vector<std::vector<uint32_t>> frozen(20, tagged(0, 0x00111111u));
+    std::vector<std::vector<uint32_t>> moving;
+    moving.reserve(20);
+    for (int i = 0; i < 20; ++i) moving.push_back(tagged(i, 0x00100000u + static_cast<uint32_t>(i)));
+    for (int hz : {60, 120}) {
+        const ProcessedOrder stuck = simulate_processed_order(hz, frozen);
+        const ProcessedOrder live = simulate_processed_order(hz, moving);
+        expect(!stuck.order_ok && stuck.duplicates == 19 && stuck.hz == hz, "frozen processed output fails order");
+        expect(live.order_ok && live.accepted == 20 && live.duplicates == 0 && live.hz == hz, "distinct processed output stays in order");
+    }
 }
 
 void test_display_compat() {
@@ -647,6 +686,10 @@ void test_display_compat() {
     const uint16_t depth[4] = {1, 2, 3, 4};
     planes.depth = depth;
     expect(check_planes(planes) == CompatFault::Ok, "sdr planes pass");
+    uint16_t zeros[4] = {};
+    planes.depth = zeros;
+    expect(check_planes(planes) == CompatFault::Depth && !depth_ramp_ok(zeros, 4), "all-zero depth is rejected");
+    planes.depth = depth;
     planes.color = ColorSpace::Hdr10;
     expect(check_planes(planes) == CompatFault::Color, "hdr color is refused");
     planes.color = ColorSpace::Srgb8;
@@ -700,6 +743,12 @@ void test_workload_and_session() {
     expect(session.accept(3, 0, 6) == SessionFault::Expired, "old epoch cannot resume");
     expect(session.accept(2, 1, 6) == SessionFault::Replay, "disconnect does not reuse a nonce");
     expect(session.accept(4, 1, 6) == SessionFault::Ok, "new epoch continues with a fresh nonce");
+    WorkerSession timed(10);
+    expect(timed.accept(1, 0, 0) == SessionFault::Ok, "timeout baseline");
+    expect(timed.accept(2, 0, 30) == SessionFault::Timeout, "gap is a timeout");
+    timed.recover_timeout();
+    expect(timed.accept(1, 0, 31) == SessionFault::Replay, "recovery does not revive a spent nonce");
+    expect(timed.accept(2, 0, 31) == SessionFault::Ok && timed.inflight() == 0, "a later nonce proceeds after timeout recovery");
     expect(!offload_has_advantage(10, 10) && !offload_has_advantage(10, 10.4) && offload_has_advantage(10, 10.5),
            "offload needs a measured 5 percent advantage");
     expect(!offload_has_advantage(0, 10), "missing remote time stays local");

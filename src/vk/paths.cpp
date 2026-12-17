@@ -348,20 +348,20 @@ MovingScene measure_moving_scene(uint32_t width, uint32_t height, int frames, in
         if (!scene_frame_matches(image, index, width, height)) throw std::runtime_error("moving frame was not repeatable");
         return image;
     };
-    auto sharpen = [&](const Pixels& image) {
-        device.post(image, 1, 1, 0, true, {});
-        auto posted = device.collect();
-        for (auto& pixel : posted) {
-            if ((pixel >> 24) != 1u) throw std::runtime_error("Post identity error");
-            pixel |= 0xff000000u;
-        }
-        return posted;
+    auto sharpen = [&](const Pixels& image, int index) {
+        device.post(image, 1, 1, static_cast<uint32_t>(index), true, {});
+        return device.collect();
+    };
+    auto present_opaque = [&](Pixels image) {
+        for (auto& pixel : image) pixel |= 0xff000000u;
+        return present(image, id);
     };
     MovingScene scene;
     scene.hz = hz;
+    scene.output_ok = true;
     FrameOrder native_order, post_order;
     present(frame_at(0), id);
-    present(sharpen(frame_at(0)), id);
+    present_opaque(sharpen(frame_at(0), 0));
     Series native, primary;
     Scheduler scheduler(2, 1.0);
     for (int i = 0; i < frames; ++i) {
@@ -372,28 +372,58 @@ MovingScene measure_moving_scene(uint32_t width, uint32_t height, int frames, in
         const auto end = Clock::now();
         native.add(elapsed_ms(start, end), end);
     }
+    int previous_post = -1;
+    Pixels previous_post_image;
     for (int i = 0; i < frames; ++i) {
         const auto image = frame_at(i);
-        accept_scene_frame(image, width, height, post_order, scene.identity_post_source);
         const auto start = Clock::now();
-        const auto posted = sharpen(image);
+        const auto posted = sharpen(image, i);
         const auto ready = Clock::now();
-        present(posted, id);
+        const Pixels* prior = previous_post < 0 ? nullptr : &previous_post_image;
+        const OutputFault fault = classify_processed_output(posted, i, previous_post, &image, prior);
+        if (fault == OutputFault::Ok) {
+            const int found = processed_tag_index(posted);
+            const int before = post_order.accepted;
+            post_order.observe(found);
+            if (post_order.ok && post_order.accepted == before + 1) {
+                ++scene.identity_post_source;
+                previous_post = found;
+                previous_post_image = posted;
+            }
+        } else {
+            post_order.ok = false;
+            scene.output_ok = false;
+        }
+        present_opaque(posted);
         const auto end = Clock::now();
         primary.add(elapsed_ms(start, end), end);
         scheduler.observe(0, elapsed_ms(start, ready), elapsed_ms(ready, end));
     }
+    int previous_budget = -1;
+    Pixels previous_budget_image;
     for (int i = 0; i < frames; ++i) {
         const auto image = frame_at(i);
         const auto start = Clock::now();
         const Frame ticket{i, budget, scheduler.epoch()};
         const bool admitted = scheduler.admit(ticket, 0);
         Pixels posted;
-        if (admitted) posted = sharpen(image);
+        if (admitted) posted = sharpen(image, i);
         const auto ready = Clock::now();
         const double spent = elapsed_ms(start, ready);
         const bool use_post = admitted && spent + scheduler.path_p95(2) <= budget;
-        present(use_post ? posted : image, id);
+        if (use_post) {
+            const Pixels* prior = previous_budget < 0 ? nullptr : &previous_budget_image;
+            if (classify_processed_output(posted, i, previous_budget, &image, prior) != OutputFault::Ok) scene.output_ok = false;
+            else {
+                previous_budget = processed_tag_index(posted);
+                previous_budget_image = posted;
+            }
+            present_opaque(posted);
+        } else {
+            if (scene_marker_index(image, width, height) != i || !scene_frame_matches(image, i, width, height))
+                scene.output_ok = false;
+            present(image, id);
+        }
         const auto end = Clock::now();
         const double elapsed = elapsed_ms(start, end);
         if (admitted) scheduler.complete(ticket, elapsed);
@@ -407,8 +437,32 @@ MovingScene measure_moving_scene(uint32_t width, uint32_t height, int frames, in
             if (elapsed > budget) ++scene.cycles.native_late;
         }
     }
+    int previous_mixed = -1;
+    Pixels previous_mixed_image;
+    for (int i = 0; i < 4; ++i) {
+        const auto image = frame_at(i);
+        const bool use_post = (i % 2) == 0;
+        if (use_post) {
+            const auto posted = sharpen(image, i);
+            const Pixels* prior = previous_mixed < 0 ? nullptr : &previous_mixed_image;
+            if (classify_processed_output(posted, i, previous_mixed, &image, prior) != OutputFault::Ok) scene.output_ok = false;
+            else {
+                previous_mixed = processed_tag_index(posted);
+                previous_mixed_image = posted;
+                ++scene.mixed_checked;
+            }
+            present_opaque(posted);
+        } else if (scene_marker_index(image, width, height) == i && scene_frame_matches(image, i, width, height)) {
+            ++scene.mixed_checked;
+            present(image, id);
+        } else {
+            scene.output_ok = false;
+            present(image, id);
+        }
+    }
     scene.chronological = native_order.accepted + post_order.accepted;
-    scene.order_ok = native_order.ok && post_order.ok && native_order.accepted == frames && post_order.accepted == frames;
+    scene.order_ok = scene.output_ok && native_order.ok && post_order.ok && native_order.accepted == frames &&
+                     post_order.accepted == frames;
     scene.cycles.native_total = summarize_times(native.samples, native.intervals);
     scene.cycles.primary_total = summarize_times(primary.samples, primary.intervals);
     scene.cycles.budget_ms = budget;
@@ -416,7 +470,8 @@ MovingScene measure_moving_scene(uint32_t width, uint32_t height, int frames, in
     scene.cycles.helper_post = false;
     scene.cycles.helper_detail = std::to_string(adapters.size()) +
                                  " Vulkan adapter(s), helper post and peer copy disabled";
-    scene.cycles.detail = "repeatable moving scene. Identity and order come from the marker pixel, not the loop index. "
+    scene.cycles.detail = "repeatable moving scene. Native identity is the marker. Processed identity is the shader tag "
+                          "on the collected output. Mixed fallback checks the buffer that was presented. "
                           "Totals include upload and the presentation fence. Primary also includes sharpen and readback. "
                           "refresh_hz " + std::to_string(hz) + ". No scanout or photon timing.";
     return scene;

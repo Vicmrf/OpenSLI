@@ -1,5 +1,6 @@
 #pragma once
 #include "../runtime/presentation_policy.hpp"
+#include "../net/session.hpp"
 #include <vector>
 #include <cstdint>
 
@@ -36,7 +37,7 @@ public:
         if (!pass.supported || !pass.local_fallback || !pass.history_safe ||
             !pass.asynchronous || !pass.inputs_ready || pass.uses.empty() ||
             !pass.output_bytes || pass.output_bytes > pass.output_budget ||
-            !std::isfinite(pass.local_p95_ms) || scheduler.estimate() >= pass.local_p95_ms ||
+            !offload_has_advantage(scheduler.estimate(), pass.local_p95_ms) ||
             hazard(pass)) return false;
         for (const auto& use : pass.uses) if (use.resource < 0) return false;
         Frame frame{pass.id, pass.deadline_ms, pass.epoch};
