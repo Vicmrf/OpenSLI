@@ -15,6 +15,43 @@ enum class PhysicalRoute { Unknown, Internal, Usb4, Thunderbolt, Oculink, HostBr
 enum class PeerPerformance { Unverified, Measured };
 enum class LinkHealth { Unknown, Stable, Degraded, Disconnected };
 enum class CopyClass { Unpublished, HostStaged, Peer, SilentHostStaged, Corrupt };
+
+// Simulated is a CPU stand-in. Detected was read from the stock stack.
+// Activated means an enable call succeeded. Verified means a pattern check passed.
+// Hardware-tested means that check was timed on a physical device. A lower
+// reading must not be stored as a higher one.
+enum class Evidence { Unknown = 0, Simulated = 1, Detected = 2, Activated = 3, Verified = 4, HardwareTested = 5 };
+
+inline bool evidence_within(Evidence value, Evidence ceiling) {
+    return static_cast<int>(value) <= static_cast<int>(ceiling);
+}
+
+struct ObservedValue {
+    bool known = false;
+    int64_t value = 0;
+    Evidence evidence = Evidence::Unknown;
+};
+
+inline ObservedValue observe_value(bool known, int64_t value, Evidence evidence, Evidence ceiling) {
+    ObservedValue out;
+    if (!known || !evidence_within(evidence, ceiling)) return out;
+    out.known = true;
+    out.value = value;
+    out.evidence = evidence;
+    return out;
+}
+
+inline const char* evidence_label(Evidence evidence) {
+    switch (evidence) {
+    case Evidence::Simulated: return "simulated";
+    case Evidence::Detected: return "detected";
+    case Evidence::Activated: return "activated";
+    case Evidence::Verified: return "verified";
+    case Evidence::HardwareTested: return "hardware-tested";
+    case Evidence::Unknown: break;
+    }
+    return "unknown";
+}
 enum class FallbackReason {
     None,
     FalseAdvertisement,
@@ -323,6 +360,17 @@ struct InflightCopy {
         busy = false;
     }
 };
+
+// A drop in the enumerated device count fails an in-flight copy.
+// The same count is not a disconnect.
+inline bool recover_disconnect(int previous_devices, int current_devices, InflightCopy& copy) {
+    if (previous_devices < 0 || current_devices < 0) return false;
+    if (previous_devices > 0 && current_devices < previous_devices) {
+        copy.on_adapter_loss();
+        return true;
+    }
+    return false;
+}
 
 inline bool peer_qualified(const RouteFacts& facts) {
     const bool bar_ok = facts.bar_verified && facts.bar_aperture > 0 &&

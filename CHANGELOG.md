@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Read stock NVIDIA identity, PCIe generation and width, and the BAR1 aperture from the installed driver. Keep Resizable BAR unknown when the query does not report it.
+- Time same-adapter staged copies from 4 KiB to 256 MiB in both directions. Label them hardware-tested only after the pattern check, and do not treat them as peer or USB4 results.
 - Keep stock NVIDIA as the default copy backend and add an opt-in adapter seam for nvdriver or another driver. Advertised peer support does not select a direct copy.
 - Reject a frozen sharpened sequence. Nineteen duplicate outputs fail order at both 60 and 120 Hz deadlines.
 - Require a 5% measured advantage in pass admission. A 100 ms remote p95 does not beat a 102 ms local p95.

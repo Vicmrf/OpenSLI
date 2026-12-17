@@ -76,6 +76,12 @@ The bidirectional ladder is 4 KiB, 16 KiB, 64 KiB, 256 KiB, 1 MiB, 4 MiB, 16 MiB
 
 `BackendAdapter` is the optional seam. Its function pointers are empty until a caller opts in. Selecting one does not load a library. A copy still falls back to verified host staging when any peer gate fails.
 
+## Stock discovery on this machine
+
+`GpuTests` in the Release CTest run on 17 December 2026 read driver 617.42. The GPU is a GeForce RTX 5090 at `00000000:01:00.0`. The query reported PCIe generation 5 current and 5 maximum, width 2 current and 16 maximum, and a BAR1 total of 34359738368 bytes. The same query does not report a Resizable BAR feature bit, so that bit stays unknown. A USB4 host router is present. The GPU's parents reach the PCI root bus and do not include that router, so the GPU route is internal. The current width is below the maximum. The process took one sample, so this is not a degradation event.
+
+The staged ladder's evidence is hardware-tested for those same-adapter copies. The numbers are in PROGRESS.md. Peer activation was not attempted.
+
 ## Unverified on this machine
 
 One NVIDIA GeForce RTX 5090 is present. There is no second GPU, no USB4 or Thunderbolt peer, and no OCuLink link to measure. Negotiated PCIe generation and width, the BAR1 aperture, Resizable BAR state, and the 4 KiB–256 MiB ladder are unknown here. The earlier same-adapter staged and shared probes at 65536 and 230400 bytes remain the only transfer timings in the capability matrix. They are not peer results and are not part of this ladder.

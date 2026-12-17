@@ -1,6 +1,7 @@
 #include "dx12/probe.hpp"
 #include "manage/http.hpp"
 #include "opensli.h"
+#include "transport/stock_nvidia.hpp"
 #include "vk/paths.hpp"
 #include "vk/present.hpp"
 #include <chrono>
@@ -15,6 +16,7 @@ void usage() {
               << "  --version\n"
               << "  --devices\n"
               << "  --transport [--in-flight 1|2|3]\n"
+              << "  --link\n"
               << "  --present\n"
               << "  --pace [--hz 60|120]\n"
               << "  --manage\n"
@@ -26,6 +28,7 @@ int main(int argc, char** argv) {
     try {
         bool manage = false;
         bool transport = false;
+        bool link = false;
         bool present = false;
         bool pace = false;
         int hz = 0;
@@ -37,6 +40,7 @@ int main(int argc, char** argv) {
                 return 0;
             } else if (arg == "--manage") manage = true;
             else if (arg == "--devices" || arg == "--transport") transport = true;
+            else if (arg == "--link") link = true;
             else if (arg == "--in-flight") {
                 if (depth || ++i >= argc) throw std::invalid_argument("supply one --in-flight value");
                 const std::string value = argv[i];
@@ -61,6 +65,13 @@ int main(int argc, char** argv) {
         }
         if (depth && !transport) throw std::invalid_argument("--in-flight requires --transport");
         if (hz && !pace) throw std::invalid_argument("--hz requires --pace");
+        if (link) {
+            const opensli::StockSnapshot stock = opensli::read_stock_nvidia();
+            std::cout << opensli::format_stock_snapshot(stock);
+            const opensli::LadderReport ladder = opensli::measure_staged_ladder();
+            std::cout << opensli::format_ladder(ladder);
+            if (!stock.error.empty() || !ladder.error.empty()) return 1;
+        }
         if (transport) {
             const opensli::TransportReport report = opensli::measure_transports(depth ? depth : 2);
             std::cout << opensli::format_transport_report(report);

@@ -174,6 +174,68 @@ std::vector<uint32_t> render_primary_frame(uint32_t width, uint32_t height) {
     return frame;
 }
 
+LadderReport measure_staged_ladder() {
+    LadderReport report;
+    report.same_adapter = true;
+    try {
+        Instance instance;
+        auto adapters = enumerate(instance.i);
+        if (adapters.size() != 1) throw std::runtime_error("the staged ladder needs the single enumerated adapter");
+        const Pixels code = load_shader();
+        Device source(adapters[0], 8192, 8192, 1);
+        Device destination(adapters[0], 8192, 8192, 1);
+        source.init(code);
+        destination.init(code);
+        for (bool to_destination : {true, false}) {
+            Device& dst = to_destination ? destination : source;
+            Device& src = to_destination ? source : destination;
+            CopyProbe probe(dst, src, false, 1);
+            for (int step = 0; step < kTransferSteps; ++step) {
+                const uint64_t bytes = transfer_step_bytes(step);
+                LadderRow row;
+                row.bytes = bytes;
+                row.a_to_b = to_destination;
+                row.same_adapter = true;
+                const auto timing = probe.run(bytes, 3);
+                const auto published = publish_probe(ProbeBlock::None, timing.ok, timing.samples, timing.median_ms,
+                                                      timing.p95_ms, timing.p99_ms);
+                row.integrity = published.integrity;
+                row.has_time = published.has_time;
+                row.samples = published.samples;
+                row.median_ms = published.median_ms;
+                row.p95_ms = published.p95_ms;
+                row.p99_ms = published.p99_ms;
+                row.evidence = published.integrity && published.has_time ? Evidence::HardwareTested : Evidence::Unknown;
+                row.peer = false;
+                report.rows.push_back(row);
+            }
+        }
+    } catch (const std::exception& ex) {
+        report.error = ex.what();
+        for (auto& row : report.rows) {
+            row.has_time = false;
+            row.integrity = false;
+            row.evidence = Evidence::Unknown;
+            row.median_ms = row.p95_ms = row.p99_ms = 0;
+        }
+    }
+    return report;
+}
+
+std::string format_ladder(const LadderReport& report) {
+    std::ostringstream out;
+    if (!report.error.empty()) out << "ladder_error " << report.error << "\n";
+    out << "ladder same_adapter " << (report.same_adapter ? "yes" : "no")
+        << " peer no evidence label follows each verified staged copy\n";
+    for (const auto& row : report.rows) {
+        out << "staged bytes " << row.bytes << " direction " << (row.a_to_b ? "a-to-b" : "b-to-a")
+            << " samples " << row.samples << " median_ms " << row.median_ms << " p95_ms " << row.p95_ms
+            << " p99_ms " << row.p99_ms << " integrity " << (row.integrity ? "yes" : "no")
+            << " evidence " << evidence_label(row.evidence) << " same_adapter yes peer no\n";
+    }
+    return out.str();
+}
+
 std::string format_transport_report(const TransportReport& report) {
     std::ostringstream out;
     if (!report.error.empty()) out << "error " << report.error << "\n";

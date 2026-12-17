@@ -4,7 +4,44 @@ Branch: `develop/presentation-runtime`. Do not merge to `main` or tag v1.0 from 
 
 ## Current work
 
-Follow [the roadmap](ROADMAP.md). Processed-output identity, the 5% offload rule, loopback-only workers, and depth-ramp rejection are tested. Link telemetry now refuses a peer path unless advertisement, activation, integrity, route, BAR1, and a stable link all pass. Those readings are unverified on this machine. Stock NVIDIA is the default backend. An opted-in adapter can select nvdriver or another driver later, and an unavailable adapter falls back to stock. No experimental driver is installed. Encrypted worker transport is the next software task. Helper post, a second display, and peer DMA still require physical validation.
+Follow [the roadmap](ROADMAP.md). Processed-output identity, the 5% offload rule, loopback-only workers, and depth-ramp rejection are tested. Stock NVIDIA is the default backend. An opted-in adapter can select nvdriver or another driver later. The stock query below is detected telemetry, not a peer or USB4 result. Encrypted worker transport is the next software task. Helper post, a second display, and peer DMA still require physical validation.
+
+## Stock driver discovery
+
+Date: 17 December 2026. `build-cursor` Release. CTest passed 20/20 in 21.78 seconds. `GpuTests` read the installed NVIDIA driver and the Windows device tree. No driver, firmware, or security setting was changed. No experimental driver was loaded.
+
+| Field | Value | Evidence |
+| --- | --- | --- |
+| GPU | NVIDIA GeForce RTX 5090 | detected |
+| PCI | 00000000:01:00.0 | detected |
+| Driver | 617.42 | detected |
+| PCIe generation current / max | 5 / 5 | detected |
+| PCIe width current / max | 2 / 16 | detected |
+| BAR1 aperture | 34359738368 bytes | detected |
+| Resizable BAR feature bit | not reported | unknown |
+| USB4 controller on the machine | present | detected |
+| GPU behind USB4 or Thunderbolt | no | detected |
+| GPU route | internal PCI root | detected |
+| Link below its maximum | yes | detected |
+| Degraded since the first sample | no | one sample is not a degradation event |
+
+The width of 2 is the current reading. NVIDIA can reduce width while the GPU is idle. This run did not see the width fall after a higher baseline, so it is not recorded as link degradation. The parent chain reached the PCI root and did not pass through the USB4 router.
+
+The staged ladder used two logical devices on that one adapter. Each sample's time includes the copy and a readback of the whole 256 MiB buffer, so the small sizes are not transfer-rate measurements. Pattern checks passed. Peer was not used. Three samples after two warmups:
+
+| Bytes | A to B median / p95 / p99 (ms) | B to A median / p95 / p99 (ms) |
+| --- | --- | --- |
+| 4096 | 44.5075 / 44.9368 / 44.975 | 44.0084 / 44.7853 / 44.8543 |
+| 16384 | 43.9675 / 44.2206 / 44.2431 | 44.1731 / 44.2824 / 44.2921 |
+| 65536 | 43.387 / 44.0775 / 44.1389 | 44.0965 / 44.8433 / 44.9097 |
+| 262144 | 43.7662 / 44.7128 / 44.797 | 44.4819 / 44.5281 / 44.5322 |
+| 1048576 | 44.3548 / 44.4219 / 44.4279 | 43.7904 / 44.3758 / 44.4279 |
+| 4194304 | 45.0361 / 45.6166 / 45.6682 | 46.7792 / 47.1295 / 47.1606 |
+| 16777216 | 49.4289 / 49.5704 / 49.583 | 49.9693 / 50.0816 / 50.0916 |
+| 67108864 | 68.8749 / 69.153 / 69.1777 | 68.6673 / 68.7984 / 68.8101 |
+| 268435456 | 141.477 / 141.689 / 141.708 | 141.482 / 141.988 / 142.033 |
+
+These rows are hardware-tested same-adapter staged copies. They are not peer, USB4, or input-to-photon results.
 
 ## nvdriver research
 

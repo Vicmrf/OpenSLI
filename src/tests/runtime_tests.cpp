@@ -20,6 +20,7 @@
 #include "../service/process.hpp"
 #endif
 #include "../../include/opensli.h"
+#include "../../include/opensli_backend.h"
 
 #include <chrono>
 #include <cmath>
@@ -776,6 +777,23 @@ void test_transport_choice() {
     expect(choose_transport(offer).path == TransportPath::SharedHost, "shared host when peer is the same device");
     TransportOffer none;
     expect(choose_transport(none).path == TransportPath::Unavailable, "fail closed");
+    expect(opensli_backend_abi() == OPENSLI_BACKEND_ABI, "backend sdk abi is versioned");
+    expect(std::string(opensli_evidence_name(OPENSLI_EVIDENCE_SIMULATED)) == "simulated" &&
+               std::string(opensli_evidence_name(OPENSLI_EVIDENCE_DETECTED)) == "detected" &&
+               std::string(opensli_evidence_name(OPENSLI_EVIDENCE_ACTIVATED)) == "activated" &&
+               std::string(opensli_evidence_name(OPENSLI_EVIDENCE_VERIFIED)) == "verified" &&
+               std::string(opensli_evidence_name(OPENSLI_EVIDENCE_HARDWARE_TESTED)) == "hardware-tested",
+           "evidence names stay distinct");
+    const ObservedValue raised = observe_value(true, 16, Evidence::HardwareTested, Evidence::Detected);
+    const ObservedValue detected = observe_value(true, 16, Evidence::Detected, Evidence::Detected);
+    expect(!raised.known && detected.known && detected.value == 16 && detected.evidence == Evidence::Detected,
+           "a detected value cannot be reported as hardware-tested");
+    InflightCopy present_copy;
+    present_copy.begin();
+    expect(!recover_disconnect(1, 1, present_copy) && present_copy.busy && !present_copy.failed,
+           "an adapter that is still present does not recover");
+    expect(recover_disconnect(1, 0, present_copy) && present_copy.failed && !present_copy.busy,
+           "adapter loss fails the in-flight copy");
 }
 
 PeerCapability advertised_only(const void*) { return PeerCapability::Advertised; }

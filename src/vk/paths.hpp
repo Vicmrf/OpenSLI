@@ -1,6 +1,7 @@
 #pragma once
 #include "present.hpp"
 #include "../runtime/scene.hpp"
+#include "../transport/link.hpp"
 #include <string>
 #include <functional>
 #include <cstdint>
@@ -47,6 +48,30 @@ struct TransportReport {
 
 TransportReport measure_transports(uint32_t limit = 2, bool same_adapter_test = false);
 std::string format_transport_report(const TransportReport& report);
+
+struct LadderRow {
+    uint64_t bytes = 0;
+    bool a_to_b = true;
+    bool integrity = false;
+    bool has_time = false;
+    bool same_adapter = true;
+    bool peer = false;
+    Evidence evidence = Evidence::Unknown;
+    int samples = 0;
+    double median_ms = 0;
+    double p95_ms = 0;
+    double p99_ms = 0;
+};
+
+struct LadderReport {
+    std::string error;
+    bool same_adapter = true;
+    std::vector<LadderRow> rows;
+};
+
+// Staged copies on one physical adapter. This is not a peer or USB4 measurement.
+LadderReport measure_staged_ladder();
+std::string format_ladder(const LadderReport& report);
 std::vector<uint32_t> render_primary_frame(uint32_t width, uint32_t height);
 
 struct MatchedPresent {

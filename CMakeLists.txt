@@ -70,7 +70,7 @@ endif()
 add_test(NAME logic COMMAND LogicTests)
 set_tests_properties(logic PROPERTIES LABELS cpu)
 
-add_library(opensli_sdk STATIC src/sdk/opensli.cpp)
+add_library(opensli_sdk STATIC src/sdk/opensli.cpp src/sdk/backend.cpp)
 opensli_cxx(opensli_sdk)
 target_include_directories(opensli_sdk PUBLIC include)
 set(RUNTIME_SOURCES src/tests/runtime_tests.cpp)
@@ -94,8 +94,8 @@ target_include_directories(opensli-runtime PRIVATE include src)
 if(WIN32)
     target_link_libraries(opensli-runtime PRIVATE ws2_32)
 endif()
-target_sources(opensli-runtime PRIVATE src/vk/paths.cpp src/vk/present.cpp src/vk/matched.cpp src/dx12/probe.cpp src/service/process.cpp)
-target_link_libraries(opensli-runtime PRIVATE Vulkan::Vulkan d3d12 dxgi user32)
+target_sources(opensli-runtime PRIVATE src/vk/paths.cpp src/vk/present.cpp src/vk/matched.cpp src/dx12/probe.cpp src/service/process.cpp src/transport/stock_nvidia.cpp)
+target_link_libraries(opensli-runtime PRIVATE Vulkan::Vulkan d3d12 dxgi user32 cfgmgr32)
 if(OPENSLI_VULKAN_LIB)
     add_dependencies(opensli-runtime opensli_vulkan_import)
 endif()
@@ -106,9 +106,10 @@ add_executable(GpuTests
     src/vk/paths.cpp
     src/vk/present.cpp
     src/vk/matched.cpp
-    src/dx12/probe.cpp)
+    src/dx12/probe.cpp
+    src/transport/stock_nvidia.cpp)
 opensli_cxx(GpuTests)
-target_link_libraries(GpuTests PRIVATE Vulkan::Vulkan d3d12 dxgi user32)
+target_link_libraries(GpuTests PRIVATE Vulkan::Vulkan d3d12 dxgi user32 cfgmgr32)
 if(OPENSLI_VULKAN_LIB)
     add_dependencies(GpuTests opensli_vulkan_import)
 endif()
