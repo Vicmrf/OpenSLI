@@ -4,7 +4,40 @@ Branch: `develop/presentation-runtime`. Do not merge to `main` or tag v1.0 from 
 
 ## Current work
 
-Follow [the roadmap and Windows checklist](ROADMAP.md). The combined Linux suite now passes 17/17 tests, including a pixel-exact stream test for motion, HUD masking, cuts, frame ID wrap and truncated input. Playback was also exercised across both orders of two software drivers. Windows display ownership and real cross-adapter performance still require physical tests.
+Follow [the roadmap](ROADMAP.md). The next software task is the simulated presentation loop. Windows display ownership and real cross-adapter performance still require physical tests.
+
+## Windows copy window at `1c2193c`
+
+Date: 17 December 2026. `build-cursor` Release, Visual Studio 17 2022. CTest 20/20 passed in 11.62 seconds, including the rebuilt `RuntimeTests`. One adapter: NVIDIA GeForce RTX 5090, 32187 MiB, API 1.4, PCI `0000:01:00.0`, desktop output attached. Each depth exited 0. All 24 copy rows passed pattern `0xffbc5371`, used 7 samples, and the observed peak matched the cap. Peer copy was not attempted. These times run from source submission through the destination readback fence. Do not compare them with the earlier serial medians.
+
+| Cap | Path | Bytes | Direction | Median / p95 / p99 (ms) |
+| --- | --- | ---: | --- | --- |
+| 1 | staged | 65536 | secondary to primary | 0.375 / 0.38315 / 0.38351 |
+| 1 | staged | 230400 | secondary to primary | 0.4008 / 0.44098 / 0.451636 |
+| 1 | staged | 65536 | primary to secondary | 0.3738 / 0.59386 / 0.652132 |
+| 1 | staged | 230400 | primary to secondary | 0.414 / 0.59587 / 0.629974 |
+| 1 | shared-host | 65536 | secondary to primary | 0.3333 / 0.36191 / 0.361982 |
+| 1 | shared-host | 230400 | secondary to primary | 0.4369 / 0.51076 / 0.524392 |
+| 1 | shared-host | 65536 | primary to secondary | 0.3894 / 0.82217 / 0.866834 |
+| 1 | shared-host | 230400 | primary to secondary | 0.4024 / 0.43382 / 0.438284 |
+| 2 | staged | 65536 | secondary to primary | 0.6524 / 1.03442 / 1.0468 |
+| 2 | staged | 230400 | secondary to primary | 0.7226 / 1.17527 / 1.19857 |
+| 2 | staged | 65536 | primary to secondary | 0.5875 / 0.64185 / 0.64269 |
+| 2 | staged | 230400 | primary to secondary | 0.6873 / 0.75413 / 0.756506 |
+| 2 | shared-host | 65536 | secondary to primary | 0.7011 / 1.14461 / 1.1682 |
+| 2 | shared-host | 230400 | secondary to primary | 0.7038 / 0.73668 / 0.737736 |
+| 2 | shared-host | 65536 | primary to secondary | 0.5544 / 0.63705 / 0.63813 |
+| 2 | shared-host | 230400 | primary to secondary | 0.6694 / 0.73725 / 0.73881 |
+| 3 | staged | 65536 | secondary to primary | 0.6515 / 0.98482 / 0.989524 |
+| 3 | staged | 230400 | secondary to primary | 1.6991 / 2.82472 / 2.84622 |
+| 3 | staged | 65536 | primary to secondary | 0.6392 / 0.9622 / 0.96964 |
+| 3 | staged | 230400 | primary to secondary | 0.8058 / 1.22687 / 1.24225 |
+| 3 | shared-host | 65536 | secondary to primary | 1.0084 / 1.37243 / 1.39545 |
+| 3 | shared-host | 230400 | secondary to primary | 0.8255 / 1.16725 / 1.18081 |
+| 3 | shared-host | 65536 | primary to secondary | 0.6478 / 0.95115 / 0.96015 |
+| 3 | shared-host | 230400 | primary to secondary | 0.7492 / 1.08744 / 1.08869 |
+
+A later `GpuTests` present on the same adapter waited for the submit fence. Three mailbox frames, srgb8, median 0.2988 ms. One consented owned frame, median 0.9336 ms. A frame without consent bypassed and did not open a window. Neither number is input-to-photon latency.
 
 ## Bounded copies after `7ebe7a3`
 

@@ -1,5 +1,6 @@
 #include "../engine/passes.hpp"
 #include "../net/protocol.hpp"
+#include "../runtime/frame_gate.hpp"
 #include "../runtime/frame_pool.hpp"
 #include "../runtime/interpolate.hpp"
 #include "../runtime/metadata.hpp"
@@ -399,6 +400,76 @@ void test_transport_probe() {
     expect(classify_transport_failure("Transfer integrity failure") == ProbeBlock::CorruptOutput, "classify corrupt output");
 }
 
+void test_frame_gate() {
+    OwnedFrame frame;
+    frame.consent = true;
+    frame.fence_signaled = true;
+    frame.width = 8;
+    frame.height = 8;
+    frame.frame_id = 4;
+    frame.monotonic_ns = 1000;
+    FrameGate gate;
+    frame.consent = false;
+    const GateDecision denied = gate.evaluate(frame);
+    expect(denied.action == GateAction::Bypass && gate.epoch() == 0, "consent is required");
+    frame.consent = true;
+    frame.protected_content = true;
+    expect(gate.evaluate(frame).reason == std::string("protected surface skipped"), "protected surface is skipped");
+    frame.protected_content = false;
+    frame.capture_other_process = true;
+    expect(std::string(gate.evaluate(frame).reason).find("desktop capture") != std::string::npos, "other-process capture stays off");
+    frame.capture_other_process = false;
+    frame.bypass = true;
+    expect(gate.evaluate(frame).action == GateAction::Bypass, "caller bypass");
+    frame.bypass = false;
+    frame.color = ColorSpace::Hdr10;
+    expect(std::string(gate.evaluate(frame).reason).find("hdr") != std::string::npos, "hdr without a surface bypasses");
+    frame.color = ColorSpace::Srgb8;
+    frame.crop_x = 6;
+    frame.crop_w = 4;
+    frame.crop_h = 2;
+    expect(std::string(gate.evaluate(frame).reason).find("crop") != std::string::npos, "crop outside the frame bypasses");
+    frame.crop_x = 1;
+    frame.crop_y = 2;
+    frame.crop_w = 3;
+    frame.crop_h = 4;
+    frame.fence_signaled = false;
+    expect(std::string(gate.evaluate(frame).reason).find("fence") != std::string::npos, "unsignaled fence bypasses");
+    frame.fence_signaled = true;
+    frame.monotonic_ns = 0;
+    expect(std::string(gate.evaluate(frame).reason).find("timestamp") != std::string::npos, "missing timestamp bypasses");
+    frame.monotonic_ns = 1000;
+    const GateDecision first = gate.evaluate(frame);
+    const FrameMetadata meta = metadata_for(frame, first);
+    expect(first.action == GateAction::Present && !first.history_reset && first.epoch == 0, "first owned frame presents");
+    expect(meta.frame_id == 4 && meta.crop_w == 3 && meta.crop_h == 4 && meta.fence == 1 && meta.monotonic_ns == 1000, "metadata follows the frame");
+    frame.frame_id = 5;
+    frame.monotonic_ns = 1800;
+    expect(gate.evaluate(frame).action == GateAction::Present && gate.epoch() == 0, "next id presents");
+    frame.frame_id = 5;
+    frame.monotonic_ns = 1900;
+    const GateDecision stale = gate.evaluate(frame);
+    expect(stale.action == GateAction::Bypass && !stale.history_reset && gate.epoch() == 0, "stale id does not reset history");
+    frame.frame_id = 9;
+    frame.monotonic_ns = 2000;
+    const GateDecision gap = gate.evaluate(frame);
+    expect(gap.action == GateAction::Present && gap.history_reset && gap.epoch == 1, "id gap resets history and presents");
+    expect(metadata_for(frame, gap).reset && metadata_for(frame, gap).epoch == 1, "reset is tagged on the new epoch");
+    frame.frame_id = 10;
+    frame.monotonic_ns = 1500;
+    const GateDecision clock = gate.evaluate(frame);
+    expect(clock.history_reset && clock.epoch == 2 && clock.action == GateAction::Present, "backwards timestamp resets history");
+    frame.frame_id = 11;
+    frame.monotonic_ns = 2100;
+    frame.reset = true;
+    const GateDecision cut = gate.evaluate(frame);
+    expect(cut.history_reset && cut.epoch == 3, "explicit reset starts a new epoch");
+    frame.reset = false;
+    frame.frame_id = 12;
+    frame.monotonic_ns = 2200;
+    expect(gate.evaluate(frame).action == GateAction::Present && gate.epoch() == 3, "sequence continues after the reset");
+}
+
 void test_transport_choice() {
     TransportOffer offer;
     offer.staged_integrity = true;
@@ -429,6 +500,7 @@ int main() {
         test_http();
         test_process_bridge();
 #endif
+        test_frame_gate();
         test_copy_window();
         test_transport_probe();
         test_transport_choice();

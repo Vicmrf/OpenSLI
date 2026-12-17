@@ -8,12 +8,12 @@ Original Windows evidence was recorded on 17 December 2026 from the local Window
 | Presentation admission policy | Ported from `experimental/presentation_policy.py` | Python unittest and `RuntimeTests` passed. Cold start, full queue, deadline, reset, and an unsupported path all fail closed. |
 | Per-path percentiles | Implemented | Transfer, processing, and composition keep separate 95th percentiles. Admission still uses their sum, matching the Python reference. |
 | Fence-safe slot reuse | Implemented | `FramePool` tests: a slot is not reused until signaled, and a reset epoch cannot present an old slot. |
-| Bounded transfer probe | Linux software Vulkan | Depths 1, 2 and 3 reached the specified peaks. llvmpipe exercised shared and staged paths. SwiftShader and the mixed pair exercised the staged fallback. Windows hardware validation pending. |
+| Bounded transfer probe | Measured on one Windows adapter | Commit `1c2193c`, RTX 5090. Depths 1, 2 and 3 each produced eight integrity passes, seven samples, and a peak equal to the requested depth. Times include destination readback and are not comparable to the serial rows below. Peer copy was not attempted. The full table is in PROGRESS.md. Linux llvmpipe also reached those peaks; SwiftShader used the staged fallback. |
 | Host-staged transport (earlier serial probe) | Measured, both directions | Same adapter, pattern `0xffbc5371`, 7 samples after 2 warmup submits. 65536 bytes secondary-to-primary median/p95/p99 0.3866/0.77182/0.866764 ms; primary-to-secondary 0.3396/0.35745/0.36021 ms. 230400 bytes secondary-to-primary 0.3863/0.4235/0.4319 ms; primary-to-secondary 0.3872/0.39673/0.396946 ms. |
 | Shared pinned host import (earlier serial probe) | Measured on one adapter, both directions | Same sizes, direction, pattern and sample count as the staged rows. 65536 bytes secondary-to-primary 0.3744/0.64825/0.73045 ms; primary-to-secondary 0.3229/0.33245/0.33329 ms. 230400 bytes secondary-to-primary 0.3799/0.39558/0.395676 ms; primary-to-secondary 0.3729/0.39999/0.407838 ms. This is not a two-GPU result. |
 | Direct peer copy | Not attempted | One physical device. The report says so and records no peer time. |
 | Cable class | Not detected | An operator may annotate `internal`, `usb4`, or `oculink`. The label says it was not detected. |
-| Presentation of an owned frame | Measured | Orbit frame at 320x180 copied into a mailbox swapchain. Present-call median 0.2261 ms over 3 frames. This is not input-to-photon latency. |
+| Presentation of an owned frame | Measured, consent required | Same 5090. A frame without consent bypassed and did not open a window. A consented Orbit frame at 320x180 waited for the submit fence: 3 frames, mailbox, srgb8, present-call median 0.2988 ms; one consented frame, median 0.9336 ms. This is not input-to-photon latency. |
 | HDR10 | Detected only | The presented frame stayed `srgb8`. HDR is selected only when the caller asks for an HDR surface and the frame is HDR. |
 | Secondary presents | Windows experiment | The D3D12 player prefers an attached helper output. The original one-card Windows run predates this change. Test both display locations. |
 | Spatial upscale | CPU and Vulkan | SDK Catmull-Rom plus 2× bilinear in `src/post.comp`. Linux software tests exercise the GPU code path. |
@@ -28,6 +28,6 @@ Original Windows evidence was recorded on 17 December 2026 from the local Window
 | llama.cpp | Not run | Missing executable or model returns `llama.cpp is not configured`. No weights are stored here. |
 | ComfyUI | Probe only | Non-loopback URLs are rejected. A loopback HTTP 200 is accepted. No workflow was submitted. |
 | Management page | Loopback | `GET /health` and `GET /` passed against `127.0.0.1`. |
-| Desktop capture and implicit Vulkan layer | Not installed | OpenSLI presents frames it rendered. It does not capture other processes or install a global layer. |
+| Desktop capture and implicit Vulkan layer | Not installed | The frame gate rejects another process and a protected surface. OpenSLI does not capture other processes or install a global layer. |
 | Power and input-to-photon | Not instrumented | Reports say so. No number is invented. |
 | v1.0 tag | Not issued | A second physical GPU has not been measured, and main is unchanged. |

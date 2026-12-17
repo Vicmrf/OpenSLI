@@ -64,6 +64,25 @@ int main() {
                   << " owner " << present.owner
                   << " detail " << present.detail << "\n";
         if (!present.presented || present.frames != 3) ++failures;
+        opensli::OwnedFrame denied;
+        denied.width = 320;
+        denied.height = 180;
+        denied.frame_id = 1;
+        denied.monotonic_ns = 1000;
+        denied.fence_signaled = true;
+        const opensli::OwnedPresentResult skipped = opensli::present_owned(pixels.data(), denied, 1);
+        std::cout << "owned bypass " << skipped.reason << "\n";
+        if (!skipped.bypassed || skipped.present.presented || skipped.completion_fence_waited) ++failures;
+        opensli::OwnedFrame accepted = denied;
+        accepted.consent = true;
+        const opensli::OwnedPresentResult owned = opensli::present_owned(pixels.data(), accepted, 1);
+        std::cout << "owned frames " << owned.present.frames
+                  << " median_ms " << owned.present.median_ms
+                  << " fence " << (owned.completion_fence_waited ? "waited" : "open")
+                  << " epoch " << owned.epoch
+                  << " detail " << owned.present.detail << "\n";
+        if (!owned.present.presented || owned.present.frames != 1 || !owned.completion_fence_waited || owned.bypassed ||
+            owned.metadata.frame_id != 1 || owned.metadata.fence != 1) ++failures;
     } catch (const std::exception& ex) {
         std::cerr << "present failed: " << ex.what() << "\n";
         ++failures;

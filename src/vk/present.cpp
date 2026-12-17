@@ -310,7 +310,7 @@ PresentStats present_rgba(const uint32_t* pixels, uint32_t width, uint32_t heigh
         stats.frames = frames;
         stats.presented = true;
         stats.median_ms = median_of(samples);
-        stats.detail = "owned-frame copy; present-call time excludes display photon latency";
+        stats.detail = "owned-frame copy; completion fence waited; present-call time excludes display photon latency";
         cleanup();
         hwnd = nullptr;
         return stats;
@@ -318,6 +318,26 @@ PresentStats present_rgba(const uint32_t* pixels, uint32_t width, uint32_t heigh
         cleanup();
         throw;
     }
+}
+
+OwnedPresentResult present_owned(const uint32_t* pixels, const OwnedFrame& frame, int frames) {
+    OwnedPresentResult result;
+    FrameGate gate;
+    const GateDecision decision = gate.evaluate(frame);
+    result.epoch = decision.epoch;
+    result.history_reset = decision.history_reset;
+    result.frame_id = frame.frame_id;
+    result.reason = decision.reason;
+    result.metadata = metadata_for(frame, decision);
+    if (decision.action != GateAction::Present) {
+        result.bypassed = true;
+        result.present.detail = decision.reason;
+        return result;
+    }
+    result.present = present_rgba(pixels, static_cast<uint32_t>(frame.width), static_cast<uint32_t>(frame.height), frames);
+    result.completion_fence_waited = result.present.presented;
+    if (result.history_reset) result.present.detail += "; history reset";
+    return result;
 }
 
 }  // namespace opensli

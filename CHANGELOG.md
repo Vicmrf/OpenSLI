@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Require explicit consent before an owned swapchain present. Bypass protected surfaces, other-process capture, bad crops, missing fences and stale frame ids. Reset history on a gap or a backwards timestamp.
+- Record the Windows copy-window run at in-flight depths 1, 2 and 3. Those times include readback.
 - Bound transport probes to one, two or three outstanding copies. Verify each sequence after its own fences and suppress timings on corruption. The new measurements include destination readback.
 
 The 0.1 row splitter is available with `--strips --transport staged`. The development branch now includes the Orbit 0.3 preview and the separate presentation runtime.
