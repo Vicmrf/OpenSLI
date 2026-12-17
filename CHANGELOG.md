@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add a simulated placement, residency, profile, and async-graph layer. Presentation stays local, memory domains are not pooled, and a missing second GPU stays pending.
 - Exit 0 from `opensli-runtime --link` after a successful read. Select the staged-ladder adapters explicitly, and match each NVIDIA GPU by PCI address and UUID instead of taking the first device.
 - Sample PCIe generation and width at idle, under load, and after load. Keep a link baseline so a later narrower sample of the same adapter is degradation, and so a different identity is a replacement.
 - Report transfer time separately from full-buffer validation. Present the native frame when processed RGB does not match the sharpen reference, and do not count that frame as a processed success.

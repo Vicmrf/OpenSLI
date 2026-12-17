@@ -24,6 +24,10 @@ Staged copies on that same adapter, three samples, pattern checked. `transfer_ms
 
 Moving-scene deadlines of 1000/60 ms and 1000/120 ms both presented 20 native and 20 processed frames in order. Rejected processed images present the native frame and are not counted as processed successes. The 120 Hz static budget trial admitted sharpen and then fell back for all 30 frames; that is a deadline result on one adapter, not a speedup.
 
+## Simulated multi-GPU policy
+
+`src/runtime/orchestration.hpp` orders work by class and deadline, refuses a remote placement that misses the deadline or the 5% gate, and keeps adapter memory separate. Profiles go stale when the driver or resolution changes. Topologies that need the RTX 5080 stay pending. The tests are CPU-only and are not hardware measurements. See [israel-multi-gpu-research.md](docs/israel-multi-gpu-research.md).
+
 ## Stock driver discovery
 
 Date: 17 December 2026. `build-cursor` Release. CTest passed 20/20 in 21.78 seconds. `GpuTests` read the installed NVIDIA driver and the Windows device tree. No driver, firmware, or security setting was changed. No experimental driver was loaded.

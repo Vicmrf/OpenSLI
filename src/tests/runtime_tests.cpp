@@ -1,5 +1,6 @@
 #include "../engine/passes.hpp"
 #include "../net/protocol.hpp"
+#include "../runtime/orchestration.hpp"
 #include "../runtime/cli.hpp"
 #include "../runtime/frame_gate.hpp"
 #include "../runtime/scene.hpp"
@@ -236,6 +237,89 @@ void test_service_and_passes() {
     Frame first{0, 50, 0};
     expect(passes.release(first, scheduler, 1), "release on time");
     expect(passes.admit(write_pass, scheduler, 1), "write after release");
+    ServiceQueue reclaim(Budget{100, 1000});
+    expect(reclaim.push(Task{JobClass::Inference, 1, 1, 9}) == AdmitCode::Ok, "queue reclaimable inference");
+    expect(reclaim.cancel_inference(9) && reclaim.reclaim_inference() == 0, "one inference id can be cancelled");
+    expect(reclaim.push(Task{JobClass::Inference, 1, 1, 10}) == AdmitCode::Ok, "queue again");
+    expect(reclaim.push(Task{JobClass::Presentation, 1, 1, 11}) == AdmitCode::Ok, "presentation remains");
+    expect(reclaim.reclaim_inference() == 1, "gaming priority reclaims queued inference");
+    Task kept;
+    expect(reclaim.next(kept) == AdmitCode::Ok && kept.id == 11, "presentation was not reclaimed");
+}
+
+void test_orchestration() {
+    std::vector<WorkItem> items(3);
+    items[0] = WorkItem{};
+    items[0].id = 3;
+    items[0].kind = WorkClass::Batch;
+    items[0].deadline_ms = 5;
+    items[0].ready_ms = 0;
+    items[1].id = 1;
+    items[1].kind = WorkClass::Presentation;
+    items[1].deadline_ms = 50;
+    items[1].ready_ms = 0;
+    items[2].id = 2;
+    items[2].kind = WorkClass::Inference;
+    items[2].deadline_ms = 10;
+    items[2].ready_ms = 0;
+    order_work(items, 100, 1000);
+    expect(items[0].kind == WorkClass::Presentation && items[1].id == 2, "presentation stays ahead of starved batch work");
+    SimAdapter slow{1, "simulated-5080", 16ull << 30, 0, 2.0, true, false};
+    WorkItem present = items[0];
+    present.kind = WorkClass::Presentation;
+    present.eligible_to_move = true;
+    present.local = {0, 0, 20, 0, 0, 0, 1};
+    present.remote = {1, 0, 5, 1, 0, 0, 1};
+    present.deadline_ms = 100;
+    expect(place_work(present, slow, 0).where == PlaceResult::Local, "presentation is not migrated");
+    WorkItem job;
+    job.id = 8;
+    job.kind = WorkClass::Inference;
+    job.eligible_to_move = true;
+    job.deadline_ms = 100;
+    job.local = {0, 0, 12, 0, 0, 0, 0};
+    job.remote = {1, 0, 2, 1, 0, 0, 0};
+    const PlaceDecision placed = place_work(job, slow, 0);
+    expect(placed.where == PlaceResult::Remote && placed.claim == ClaimState::Simulated, "a simulated advantage can move eligible work");
+    job.deadline_ms = 5;
+    expect(place_work(job, slow, 0).where == PlaceResult::Local, "a missed remote deadline stays local");
+    slow.memory_bytes = 10;
+    job.deadline_ms = 100;
+    job.bytes = 32;
+    expect(place_work(job, slow, 0).where == PlaceResult::Local, "a full memory domain refuses the move");
+    SimAdapter absent{2, "absent", 1, 0, 1, false, false};
+    job.bytes = 1;
+    expect(place_work(job, absent, 0).claim == ClaimState::Simulated && place_work(job, absent, 0).where == PlaceResult::Local,
+           "an absent adapter is not a hardware route");
+    Residency memory({SimAdapter{0, "5090", 100, 0, 1, true, false}, SimAdapter{1, "5080", 40, 0, 1, true, false}});
+    expect(memory.allocate(1, 0, 80, true) && memory.allocate(2, 1, 30, false) && memory.pooled() == 0, "domains stay separate");
+    expect(!memory.allocate(3, 1, 20, false), "the second domain cannot borrow from the first");
+    expect(memory.write(2) && !memory.evict(1, 30) && memory.used(1) == 30, "a dirty resource is not evicted");
+    ProfileBook book;
+    ProfileRow row;
+    row.key = {"orbit", "1", "5090", "617.42", "internal", 1920, 1080};
+    row.strategy = "native-only";
+    book.store(row);
+    ProfileKey changed = row.key;
+    changed.driver = "next";
+    expect(book.invalidate(changed) == 1, "a driver change stales the profile");
+    std::string strategy;
+    expect(!book.recommend("orbit", strategy), "a stale profile is not a recommendation");
+    expect(choose_topology(PresentTopology::LocalPrimary, true, false).allowed, "local presentation stays available");
+    const TopologyChoice blocked = choose_topology(PresentTopology::ReturnToPrimary, false, false);
+    expect(!blocked.allowed && blocked.claim == ClaimState::PendingPhysical, "a missing secondary display path stays pending");
+    const TopologyChoice simulated = choose_topology(PresentTopology::SecondaryPresents, true, true);
+    expect(simulated.allowed && simulated.claim == ClaimState::Simulated, "a simulated topology is not hardware-tested");
+    AsyncGraph graph(2, 2);
+    expect(graph.submit(GraphNode{1, {}, WorkClass::Batch, false, false, 0}), "batch node");
+    expect(graph.submit(GraphNode{2, {}, WorkClass::Presentation, false, false, 0}), "presentation node");
+    expect(!graph.submit(GraphNode{3, {}, WorkClass::Service, false, false, 0}), "the graph bound holds");
+    const auto ready = graph.ready();
+    expect(ready.size() == 2 && ready[0] == 2, "presentation is ready before batch");
+    expect(graph.complete(2) && graph.cancel(1) == 1, "completion and cancel are isolated");
+    AsyncGraph steal(2, 4);
+    expect(steal.submit(GraphNode{4, {}, WorkClass::Presentation, false, false, 0}) && !steal.steal(0, 1), "presentation does not move");
+    expect(steal.submit(GraphNode{5, {}, WorkClass::Background, false, false, 0}) && steal.steal(0, 1), "eligible background work can move");
 }
 
 void test_protocol() {
@@ -1017,6 +1101,7 @@ int main() {
         test_pool_and_metadata();
         test_images();
         test_service_and_passes();
+        test_orchestration();
         test_protocol();
         test_sdk();
 #ifdef _WIN32

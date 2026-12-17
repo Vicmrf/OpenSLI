@@ -43,6 +43,24 @@ public:
     void cancel() { cancelled_ = true; }
     bool cancelled() const { return cancelled_; }
 
+    // Drops one queued inference task. Presentation work is left in place.
+    bool cancel_inference(int id) {
+        for (auto it = infer_.begin(); it != infer_.end(); ++it) {
+            if (it->id == id) {
+                infer_.erase(it);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Presentation needs the machine. Queued inference is reclaimed and is not a success.
+    int reclaim_inference() {
+        const int dropped = static_cast<int>(infer_.size());
+        infer_.clear();
+        return dropped;
+    }
+
     // Model capacity is resident storage. begin_frame renews time only.
     void set_model_capacity(uint64_t bytes) { model_bytes_ = bytes; }
     uint64_t model_capacity() const { return model_bytes_; }

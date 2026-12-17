@@ -4,7 +4,7 @@ Work on `develop/presentation-runtime` in [PR #1](https://github.com/Vicmrf/Open
 
 ## Current task for Cursor
 
-**Keep the stock NVIDIA backend, the same-adapter ladder, and loopback-only sealed workers.** Next software work is the heterogeneous scheduler and residency model. Leave HDR, VRR, fullscreen, borderless, and monitor loss fail-closed. Helper post, peer DMA, and a second display stay blocked until a second physical GPU is present. Do not submit a ComfyUI workflow or tag v1.0.
+**Keep the stock NVIDIA backend, the same-adapter ladder, and loopback-only sealed workers.** The heterogeneous scheduler, separate memory domains, and profile invalidation exist as CPU fixtures. They are not a measured second GPU. Leave HDR, VRR, fullscreen, borderless, and monitor loss fail-closed. Helper post, peer DMA, and a second display stay blocked until a second physical GPU is present. Do not submit a ComfyUI workflow or tag v1.0.
 
 ## Milestones and acceptance criteria
 
