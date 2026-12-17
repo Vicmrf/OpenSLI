@@ -1,6 +1,6 @@
 # Presentation runtime
 
-OpenSLI 0.1 still builds as `OpenSLI.exe`. Its offscreen Orbit benchmark, image checks, and report are unchanged. The new code lives beside it and is not linked into that executable.
+The Orbit 0.3 preview builds as `OpenSLI.exe`. It handles split benchmarks and playback. The Windows probe `opensli-runtime.exe` and the scheduling SDK have their own targets.
 
 `experimental/presentation_policy.py` remains the reference. `src/runtime/presentation_policy.hpp` is the C++ port. It does not open a device or read a clock. Callers pass monotonic milliseconds. Until 20 samples exist, the estimate is infinity, so admission fails closed.
 
@@ -13,3 +13,13 @@ DXVK and vkd3d-proton translate Direct3D to Vulkan for Windows programs running 
 `opensli-worker` speaks protocol version 1 (`OPENSLI1`). The token is required and compared in constant time. Payloads above 64 MiB are rejected. The default socket is `127.0.0.1`. `--lan` binds all interfaces and is still authenticated. The received pixel buffer is owned by the `WorkerResponse` vector.
 
 The C API in `include/opensli.h` exposes the scheduler and the CPU upscaler. Version `0.9.0-dev` means the runtime is on the development branch. It is not a 1.0 release.
+
+## Completed-frame adapter
+
+Use `OpenSLI --play post --input W H --frames N --blend --motion --pipe` for a binary stream. Use `--play solo` to process on the primary. Use `--self-test` for a same-adapter helper. Each of N frames contains W × H tightly packed opaque RGBA8 pixels in top-down order. Supply SDR RGB in display space. Alpha is ignored. The default post effect when no options are given is sharpening. Input is read from stdin. The stream contains no headers or timestamps.
+
+When `--motion` is enabled, append one plane of W × H little-endian signed 16-bit (dx, dy) pairs to **each** frame, including the first. A pair is previous-to-current displacement at the midpoint pixel, in sixteenths of one input pixel. Mark HUD and disoccluded pixels with dx = −32768 to use current color during interpolation. Supply vectors from an application that knows the motion. The shader estimates no optical flow. The mask gates temporal sampling. Spatial filters can still affect these pixels.
+
+The output of `--pipe` is raw opaque RGBA8. A native frame starts the stream. With `--blend` a midpoint precedes each subsequent native frame except at a reset. Use repeatable `--cut TICK` for an absolute camera cut, counting from `--first` (default 0). A truncated plane fails. Capture timing and producer fences are outside this stdin contract. Run `python tools/check_stream.py <path-to-OpenSLI>` from the shader output directory with an absolute path to the script.
+
+Instead of piping output on Windows, select `--window --present auto`, `primary` or `secondary`. Auto prefers a desktop output on the helper, matched by LUID. Explicit secondary fails if no desktop output is attached. A resize or display change resets history. The SDR window stretches a fixed-size surface. Loss of the device can still end the run. This path downloads pixels and uploads them to D3D12. It has no direct GPU interop or guaranteed zero-copy route.

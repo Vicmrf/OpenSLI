@@ -116,12 +116,13 @@ struct Device {
     VkShaderModule shader{};
     Buffer local,stage;
     VkBuffer exchange{};
+    VkDeviceSize extraStage=0;
     bool imported=false;
     Device(Adapter x,U width,U height,U samples):a(x),w(width),h(height),spp(samples),bytes(4ull*w*h){}
     Device(const Device&)=delete;
     void alloc(Buffer& buf,bool cpu){
         VkBufferCreateInfo ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        ci.size=bytes+(cpu?0:historyBytes);
+        ci.size=bytes+(cpu?extraStage:historyBytes);
         ci.usage=VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
         if(!cpu)ci.usage|=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
         VK(vkCreateBuffer(d,&ci,nullptr,&buf.b));
@@ -138,7 +139,7 @@ struct Device {
         if(best<0)throw runtime_error("No suitable Vulkan memory type for "+a.name());
         VK(vkAllocateMemory(d,&ai,nullptr,&buf.m));
         VK(vkBindBufferMemory(d,buf.b,buf.m,0));
-        if(cpu)VK(vkMapMemory(d,buf.m,0,bytes,0,&buf.ptr));
+        if(cpu)VK(vkMapMemory(d,buf.m,0,bytes+extraStage,0,&buf.ptr));
     }
     void init(const Pixels& code){
         if(bytes+historyBytes>a.prop.limits.maxStorageBufferRange)throw runtime_error("Output exceeds storage buffer limits");
@@ -257,14 +258,15 @@ struct Device {
     }
     // Post-processing keeps two input frames on the selected adapter.
     // A midpoint never replaces the previous native frame.
-    void post(const Pixels& input,U scale,U flags,U tick,bool first){
+    void post(const Pixels& input,U scale,U flags,U tick,bool first,const Pixels& vectors){
         auto size=input.size()*4ull;
-        if(size*2!=historyBytes||size*scale*scale!=bytes)throw runtime_error("Post size mismatch");
+        if(vectors.size()*4ull!=extraStage||size*2+extraStage!=historyBytes||size*scale*scale!=bytes)throw runtime_error("Post size mismatch");
         memcpy(stage.ptr,input.data(),size);
+        if(extraStage)memcpy(static_cast<unsigned char*>(stage.ptr)+size,vectors.data(),extraStage);
         begin();
         barrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_MEMORY_WRITE_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
-        VkBufferCopy in{0,bytes,size};
-        vkCmdCopyBuffer(cmd,stage.b,local.b,1,&in);
+        VkBufferCopy in[]={{0,bytes,size},{size,bytes+2*size,extraStage}};
+        vkCmdCopyBuffer(cmd,stage.b,local.b,extraStage?2:1,in);
         barrier(VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT);
         Params opt{w/scale,h/scale,scale,flags,U(first),tick,0};
         vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipe);

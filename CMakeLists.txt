@@ -181,3 +181,9 @@ if(Python3_FOUND)
         COMMAND ${Python3_EXECUTABLE} -m unittest discover -s "${CMAKE_CURRENT_SOURCE_DIR}/tools" -v)
     set_tests_properties(ai_bench_py PROPERTIES LABELS cpu)
 endif()
+if(Python3_FOUND)
+    add_test(NAME stream_pixels
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_stream.py" "$<TARGET_FILE:OpenSLI>"
+        WORKING_DIRECTORY "$<TARGET_FILE_DIR:OpenSLI>")
+    set_tests_properties(stream_pixels PROPERTIES LABELS gpu RUN_SERIAL TRUE)
+endif()

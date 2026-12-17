@@ -12,7 +12,26 @@ using Microsoft::WRL::ComPtr;
 inline void dxCheck(HRESULT hr){
     if(FAILED(hr))throw runtime_error("D3D12 error "+to_string(uint32_t(hr)));
 }
+inline bool desktopOutput(const Adapter& a,RECT* rect=nullptr){
+    if(!a.id.deviceLUIDValid)return false;
+    LUID luid{};
+    memcpy(&luid,a.id.deviceLUID,sizeof(luid));
+    ComPtr<IDXGIFactory4> fac;
+    ComPtr<IDXGIAdapter1> adapter;
+    if(FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&fac)))||
+       FAILED(fac->EnumAdapterByLuid(luid,IID_PPV_ARGS(&adapter))))return false;
+    for(UINT i=0;;i++){
+        ComPtr<IDXGIOutput> output;
+        if(FAILED(adapter->EnumOutputs(i,&output)))return false;
+        DXGI_OUTPUT_DESC info{};
+        if(SUCCEEDED(output->GetDesc(&info))&&info.AttachedToDesktop){
+            if(rect)*rect=info.DesktopCoordinates;
+            return true;
+        }
+    }
+}
 class Display {
+    bool changed=false;
     HWND window{};
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12CommandQueue> queue;
@@ -24,6 +43,12 @@ class Display {
     UINT64 sequence=0;
     U w=0,h=0,pitch=0;
     static LRESULT CALLBACK events(HWND hwnd,UINT msg,WPARAM a,LPARAM b){
+        if(msg==WM_NCCREATE){
+            auto create=reinterpret_cast<CREATESTRUCTW*>(b);
+            SetWindowLongPtrW(hwnd,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(create->lpCreateParams));
+        }
+        auto self=reinterpret_cast<Display*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
+        if(self&&(msg==WM_SIZE||msg==WM_DISPLAYCHANGE||msg==WM_DPICHANGED))self->changed=true;
         if(msg==WM_CLOSE||(msg==WM_KEYDOWN&&a==VK_ESCAPE)){PostQuitMessage(0);return 0;}
         return DefWindowProcW(hwnd,msg,a,b);
     }
@@ -33,10 +58,14 @@ public:
         WNDCLASSW wc{};wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"OpenSLI_Orbit";
         wc.lpfnWndProc=events;wc.hCursor=LoadCursorW(nullptr,MAKEINTRESOURCEW(32512));
         if(!RegisterClassW(&wc))throw runtime_error("Window class failed");
-        int displayW=min(1280,GetSystemMetrics(SM_CXSCREEN)*4/5);
+        RECT bounds{};
+        if(!desktopOutput(primary,&bounds))throw runtime_error("Presenter has no attached desktop output");
+        int displayW=min(1280,int(bounds.right-bounds.left)*4/5);
+        int displayH=min(displayW*9/16,int(bounds.bottom-bounds.top)*4/5);
         window=CreateWindowW(wc.lpszClassName,L"OpenSLI   /   Orbit     ·     Esc to close",
-            WS_OVERLAPPEDWINDOW,CW_USEDEFAULT,CW_USEDEFAULT,displayW,displayW*9/16,
-            nullptr,nullptr,wc.hInstance,nullptr);
+            WS_OVERLAPPEDWINDOW,bounds.left+(bounds.right-bounds.left-displayW)/2,
+            bounds.top+(bounds.bottom-bounds.top-displayH)/2,displayW,displayH,
+            nullptr,nullptr,wc.hInstance,this);
         if(!window)throw runtime_error("Window creation failed");
         ComPtr<IDXGIFactory4> fac;dxCheck(CreateDXGIFactory1(IID_PPV_ARGS(&fac)));
         ComPtr<IDXGIAdapter1> chosen;
@@ -66,12 +95,16 @@ public:
         dxCheck(device->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&fence)));
         ShowWindow(window,SW_SHOW);
     }
-    bool show(const Pixels& frame){
+    bool poll(){
         MSG m{};
         while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){
             if(m.message==WM_QUIT)return false;
             TranslateMessage(&m);DispatchMessageW(&m);
         }
+        return true;
+    }
+    bool resetHistory(){bool reset=changed;changed=false;return reset;}
+    bool show(const Pixels& frame){
         if(frame.size()!=size_t(w)*h)throw runtime_error("Presentation size mismatch");
         void* data=nullptr;D3D12_RANGE noRead{0,0};dxCheck(upload->Map(0,&noRead,&data));
         for(U j=0;j<h;j++)memcpy((char*)data+j*pitch,frame.data()+j*w,4*w);
@@ -99,7 +132,10 @@ public:
     ~Display(){if(window)DestroyWindow(window);}
 };
 #else
+inline bool desktopOutput(const Adapter&){return false;}
 struct Display{
+    bool poll(){return true;}
+    bool resetHistory(){return false;}
     void open(U,U,const Adapter&){throw runtime_error("D3D12 window requires Windows. Use --pipe with ffplay on Linux.");}
     bool show(const Pixels&){return false;}
 };

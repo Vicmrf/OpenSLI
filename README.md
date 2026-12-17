@@ -40,6 +40,8 @@ From the build output folder, try these on a single adapter.
 
 Use `--play solo|sfr|afr|post|auto`. SFR divides one frame, AFR overlaps pairs of independent Orbit frames, and post runs a Vulkan filter on the helper. Auto compares 24 solo and split samples. It keeps solo unless the split improves median throughput by at least 5% without increasing p95. This short pilot is specific to Orbit. The filter accepts `--scale 2`, `--sharpen`, `--contrast`, `--denoise`, `--temporal` and `--blend`. Blend inserts a simple midpoint between real frames and can ghost. It does not estimate motion. Use `--audit` for a separate correctness run. Playback writes `timeline.csv` and a first image. Alternatively `--pipe` writes raw RGBA8 to stdout. Windows `--window` uses D3D12 and a CPU readback. There is no game capture.
 
+For completed frames, GPU motion interpolation and monitor selection see [the input and display contract](docs/architecture.md#completed-frame-adapter).
+
 See [the policy guide](docs/experiments.md) for the five split policies and llama-bench comparisons. Use `--transport auto|staged|shared` for split rendering. The shared path imports one host allocation into two devices and checks the pixels. The explicit observation layer is exercised by `ctest -R observer -V` without global installation.
 
 ## Try it

@@ -27,6 +27,15 @@ int main(int argc,char** argv)try{
             viewer.mode=next();
             if(viewer.mode!="auto"&&viewer.mode!="sfr"&&viewer.mode!="afr"&&viewer.mode!="post"&&viewer.mode!="solo")
                 throw runtime_error("Expected auto, sfr, afr, post or solo");
+        }else if(arg=="--input"){
+            viewer.inputW=number(next(),1,3840);
+            viewer.inputH=number(next(),1,2160);
+        }else if(arg=="--motion")viewer.motion=true;
+        else if(arg=="--cut")viewer.cuts.push_back(number(next(),0,999999));
+        else if(arg=="--present"){
+            viewer.presenter=next();
+            if(viewer.presenter!="primary"&&viewer.presenter!="secondary"&&viewer.presenter!="auto")
+                throw runtime_error("Expected primary, secondary or auto");
         }else if(arg=="--scale")viewer.scale=number(next(),1,2);
         else if(arg=="--first")viewer.start=number(next(),0,999999);
         else if(arg=="--window")viewer.window=true;
@@ -60,7 +69,7 @@ int main(int argc,char** argv)try{
             w=h*16/9;
         }else if(arg=="--help"){
             cout<<"OpenSLI 0.3-preview |  Offscreen Vulkan benchmark\n"
-                <<"  --gvulkan | --link-columns | --adaptive (default) | --fixed-pixels | --strips   [--audit]\n  --play auto|solo|sfr|afr|post [--window | --pipe] [--first N] [--frames 1..10000]\n  --scale 1|2 --sharpen --denoise --temporal --contrast --blend\n  --transport auto|staged|shared\n  --list | --single | --self-test\n  --primary ID --secondary ID\n"
+                <<"  --gvulkan | --link-columns | --adaptive (default) | --fixed-pixels | --strips   [--audit]\n  --play auto|solo|sfr|afr|post [--window | --pipe] [--first N] [--frames 1..10000]\n  --scale 1|2 --sharpen --denoise --temporal --contrast --blend\n  --input W H [--motion] [--cut TICK]    --window [--present auto|primary|secondary]\n  --transport auto|staged|shared\n  --list | --single | --self-test\n  --primary ID --secondary ID\n"
                 <<"  --height 720|1080|1440|2160  --frames 12..1000  --samples 1..16\n  --quick (320x180, 12 frames, 1 sample)\n";
             return 0;
         }else throw runtime_error("Unknown option: "+arg);
@@ -68,6 +77,17 @@ int main(int argc,char** argv)try{
     if(viewer.mode.empty()&&(viewer.window||viewer.pipe||viewer.effect()||viewer.start||n<12||n>1000))
         throw runtime_error("Playback options require --play. Benchmarks require 12..1000 frames");
     if(!viewer.mode.empty()&&(list||policy!="adaptive"))throw runtime_error("Use one playback mode without benchmark flags");
+    if(viewer.presenter!=""&&!viewer.window)throw runtime_error("--present requires --window");
+    if(viewer.window&&viewer.pipe)throw runtime_error("Choose --window or --pipe");
+    if(viewer.mode.empty()&&!viewer.cuts.empty())throw runtime_error("--cut requires --play");
+    if(viewer.motion&&(!viewer.inputW||!viewer.blend))throw runtime_error("--motion requires --input and --blend");
+    if(viewer.inputW){
+        if((viewer.mode!="solo"&&viewer.mode!="post")||quick)
+            throw runtime_error("--input requires --play solo or post without --quick");
+#ifdef _WIN32
+        _setmode(_fileno(stdin),_O_BINARY);
+#endif
+    }
     if(viewer.pipe){
         cout.rdbuf(cerr.rdbuf());
 #ifdef _WIN32
@@ -76,11 +96,16 @@ int main(int argc,char** argv)try{
     }
     if((test&&single)||((test||single)&&secondary>=0))throw runtime_error("Conflicting adapter options");
     if(quick||test){w=320;h=180;spp=1;if(viewer.mode.empty()||!explicitFrames)n=12;}
+    if(viewer.inputW){w=viewer.inputW;h=viewer.inputH;}
     Instance inst;auto a=enumerate(inst.i);
     cout<<"\n  OpenSLI   /   0.3-preview +    Vulkan compute\n\n";
     for(size_t j=0;j<a.size();j++)cout<<"  ["<<j<<"] "<<a[j].name()<<"    "<<a[j].local/1048576<<" MiB local heap    API "<<VK_VERSION_MAJOR(a[j].prop.apiVersion)<<"."<<VK_VERSION_MINOR(a[j].prop.apiVersion)<<(a[j].gpu()?"":"   [non-hardware or virtual]")<<"\n";
     if(list)for(size_t j=0;j<a.size();j++)
         cout<<"  ["<<j<<"] PCI "<<a[j].pci<<"   Vulkan group "<<a[j].group<<"   host import alignment "<<a[j].hostAlignment<<"   timestamp bits "<<a[j].timestampBits<<"\n";
+#ifdef _WIN32
+    if(list)for(size_t j=0;j<a.size();j++)
+        cout<<"  ["<<j<<"] Desktop output "<<(desktopOutput(a[j])?"attached":"none detected")<<"\n";
+#endif
     if(a.empty())throw runtime_error("No Vulkan compute adapters detected. Check graphics drivers.");
     if(list)return 0;
     if(max(primary,secondary)>=int(a.size()))throw runtime_error("Invalid adapter index. Try --list");

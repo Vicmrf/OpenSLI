@@ -14,11 +14,11 @@ Original Windows evidence was recorded on 17 December 2026 from the local Window
 | Cable class | Not detected | An operator may annotate `internal`, `usb4`, or `oculink`. The label says it was not detected. |
 | Presentation of an owned frame | Measured | Orbit frame at 320x180 copied into a mailbox swapchain. Present-call median 0.2261 ms over 3 frames. This is not input-to-photon latency. |
 | HDR10 | Detected only | The presented frame stayed `srgb8`. HDR is selected only when the caller asks for an HDR surface and the frame is HDR. |
-| Secondary presents | Fallback | With one device the owner is the primary. The policy still prefers a secondary when that device can present. |
+| Secondary presents | Windows experiment | The D3D12 player prefers an attached helper output. The original one-card Windows run predates this change. Test both display locations. |
 | Spatial upscale | CPU and Vulkan | SDK Catmull-Rom plus 2× bilinear in `src/post.comp`. Linux software tests exercise the GPU code path. |
 | Orbit player | Tested on software Vulkan | Solo, SFR, AFR, post, auto. Diagnostic midpoint blending can ghost. D3D12 playback requires Windows validation. |
 | Observer | Opt-in | Vulkan command counters, no capture or rewriting. |
-| Interpolation | CPU, tagged generated | `interpolate_frames` reproduces the endpoints and moves a sprite. Callers must set `generated`. This is not a game-wide frame generator. |
+| Interpolation | CPU and Vulkan | A known moving pixel, HUD boundary, cut and truncated motion plane passed the Vulkan stream test. Vectors come from the producer. |
 | D3D12 | Measured | Hardware device `NVIDIA GeForce RTX 5090`, 256-byte copy matched. |
 | Heterogeneous classification | Partial | Vendor, discrete/integrated/cpu, and hardware-versus-software are reported. Only NVIDIA discrete was present. |
 | Network worker | Measured once | `opensli-worker --once` on 127.0.0.1 returned 23040 guest-row bytes. Token required. `--lan` is opt-in. |

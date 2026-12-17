@@ -7,7 +7,10 @@
 #endif
 
 struct Options {
-    string mode;
+    string mode,presenter;
+    U inputW=0,inputH=0;
+    bool motion=false;
+    vector<U> cuts;
     U scale=1,flags=0,start=0;
     bool blend=false,window=false,pipe=false;
     bool effect()const{return flags||blend||scale>1||mode=="post";}
@@ -29,9 +32,16 @@ struct FrameSink {
     U width,height,next;
     bool hasPrior=false,midpoint=false;
     Clock::time_point last=Clock::now();
-    FrameSink(Options o,string dir,Device& main):opt(o),folder(dir),width(main.w*o.scale),
+    FrameSink(Options o,string dir,Device& main,const Adapter* second):opt(o),folder(dir),width(main.w*o.scale),
         height(main.h*o.scale),next(o.start){
-        if(opt.window)viewer.open(width,height,main.a);
+        if(opt.window){
+            const bool helper=second&&desktopOutput(*second);
+            if(opt.presenter=="secondary"&&!helper)
+                throw runtime_error("No desktop display attached to secondary");
+            const auto& target=helper&&opt.presenter!="primary"?*second:main.a;
+            cerr<<"D3D12 presenter "<<target.name()<<" (host upload)\n";
+            viewer.open(width,height,target);
+        }
         if(!opt.pipe){
             timeline.exceptions(ios::badbit|ios::failbit);
             timeline.open(dir+"timeline.csv");
@@ -39,7 +49,7 @@ struct FrameSink {
         }
     }
     bool output(Pixels img,U tick,bool mid,string owner,Clock::time_point start,U guest){
-        if(tick!=next||img.size()!=size_t(width)*height||midpoint||
+        if(tick!=next||img.size()!=size_t(width)*height||(mid&&midpoint)||
            (mid&&(!hasPrior||!opt.blend)))throw runtime_error("Frame order violation");
         for(auto& v:img)v|=0xff000000u;
         if(opt.pipe){
@@ -50,21 +60,22 @@ struct FrameSink {
             <<elapsed(start)<<","<<(hasPrior?elapsed(last):0.)<<","<<guest<<"\n";
         last=Clock::now();
         if(mid)midpoint=true;
-        else{hasPrior=true;next++;}
+        else{hasPrior=true;midpoint=false;next++;}
         return true;
     }
-    void completeMidpoint(){midpoint=false;}
+
 };
 
 struct Filter {
     Device gpu;
     U scale;
-    Filter(const Adapter& adapter,U w,U h,U s):gpu(adapter,w*s,h*s,1),scale(s){
-        gpu.historyBytes=8ull*w*h;
+    Filter(const Adapter& adapter,U w,U h,U s,bool motion):gpu(adapter,w*s,h*s,1),scale(s){
+        gpu.historyBytes=(motion?12ull:8ull)*w*h;
+        if(motion)gpu.extraStage=4ull*w*h;
         gpu.init(readProgram("post.spv"));
     }
-    Pixels run(const Pixels& frame,U tick,U flags,bool first){
-        gpu.post(frame,scale,flags,tick,first);
+    Pixels run(const Pixels& frame,U tick,U flags,bool first,const Pixels& vectors){
+        gpu.post(frame,scale,flags,tick,first,vectors);
         auto result=gpu.collect();
         U tag=1+tick%127+((flags&8)?127:0);
         for(auto& p:result){
@@ -80,9 +91,9 @@ inline void play(Options o,Results& r,Device& main,const Adapter* second,const P
     if(o.mode=="auto"&&!second)o.mode="solo";
     if(o.mode!="solo"&&!second)throw runtime_error("Select a second device or use --self-test");
     if(o.mode=="post"&&!o.flags&&!o.blend&&o.scale==1)o.flags=1;
-    if(o.scale==2&&r.h>1080)throw runtime_error("Scaled output limited to 4K");
+    if(o.scale==2&&(r.h>1080||r.w>1920))throw runtime_error("Scaled output limited to 4K");
     if(!o.pipe)filesystem::create_directories(dir);
-    FrameSink sink(o,dir,main);
+    FrameSink sink(o,dir,main,second);
     unique_ptr<Device> other;
     unique_ptr<Bridge> bridge;
     if(o.mode=="sfr"||o.mode=="afr"||o.mode=="auto"){
@@ -119,32 +130,35 @@ inline void play(Options o,Results& r,Device& main,const Adapter* second,const P
     bool post=o.mode=="post";
     unique_ptr<Filter> filter,reference;
     if(o.effect()){
-        filter=make_unique<Filter>(post?*second:main.a,r.w,r.h,o.scale);
-        if(r.audit)reference=make_unique<Filter>(main.a,r.w,r.h,o.scale);
+        filter=make_unique<Filter>(post?*second:main.a,r.w,r.h,o.scale,o.motion);
+        if(r.audit)reference=make_unique<Filter>(main.a,r.w,r.h,o.scale,o.motion);
     }
     cerr<<"Player "<<o.mode<<" | "<<sink.width<<" x "<<sink.height<<" | "
         <<(post?"helper post":"primary output")<<" | "<<(r.audit?"audited":"tags only")<<"\n";
     U blends=0;
+    Pixels vectors(o.motion?total:0);
     auto emit=[&](Pixels frame,U tick,string owner,Clock::time_point start,U secondaryPixels=0){
-        const bool first=tick==o.start;
+        if(o.window&&!sink.viewer.poll())return false;
+        const bool changed=o.window&&sink.viewer.resetHistory();
+        const bool first=tick==o.start||changed||find(o.cuts.begin(),o.cuts.end(),tick)!=o.cuts.end();
         Pixels expected;
         if(r.audit){
-            base.frame(tick);expected=main.snapshot();
+            if(o.inputW)expected=frame;else{base.frame(tick);expected=main.snapshot();}
             if(!compare(expected,frame).ok())throw runtime_error("RGB mismatch at "+to_string(tick));
         }
         if(filter){
             auto process=[&](bool mid){
-                U flags=o.flags|(mid?8u:0u);
-                auto out=filter->run(frame,tick,flags,first);
+                U flags=o.flags|(mid?8u:0u)|(o.motion?32u:0u);
+                auto out=filter->run(frame,tick,flags,first,vectors);
                 if(r.audit){
-                    auto ref=reference->run(expected,tick,flags,first);
+                    auto ref=reference->run(expected,tick,flags,first,vectors);
                     if(!compare(ref,out).ok())throw runtime_error("Post mismatch at "+to_string(tick));
                 }
                 return sink.output(std::move(out),tick,mid,owner,start,secondaryPixels);
             };
             if(o.blend&&!first){
                 if(!process(true))return false;
-                sink.completeMidpoint();blends++;
+                blends++;
             }
             return process(false);
         }
@@ -161,7 +175,20 @@ inline void play(Options o,Results& r,Device& main,const Adapter* second,const P
         return frame;
     };
     auto began=Clock::now();
-    if(o.mode=="afr"){
+    if(o.inputW){
+        auto readPlane=[](Pixels& pixels){
+            if(fread(pixels.data(),4,pixels.size(),stdin)!=pixels.size())
+                throw runtime_error("Incomplete input plane");
+        };
+        for(U i=0;i<r.n;i++){
+            Pixels frame(total);
+            readPlane(frame);
+            if(o.motion)readPlane(vectors);
+            for(auto& px:frame)px|=0xff000000u;
+            if(!emit(std::move(frame),o.start+i,post?"input-helper":"input-primary",
+                     Clock::now(),post?total:0))break;
+        }
+    }else if(o.mode=="afr"){
         for(U i=0;i<r.n;i+=2){
             U tick=o.start+i;
             auto t=Clock::now();
