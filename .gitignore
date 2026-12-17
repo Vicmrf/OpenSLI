@@ -1,0 +1,12 @@
+/build*/
+/out/
+/results/
+/.vs/
+*.exe
+*.spv
+*.obj
+*.o
+*.pdb
+*.zip
+.DS_Store
+Thumbs.db

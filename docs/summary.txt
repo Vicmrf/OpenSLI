@@ -1,0 +1,23 @@
+OpenSLI 0.1.0 | Orbit | offscreen Vulkan compute
+Functional test only
+Primary: llvmpipe (LLVM 19.1.7, 256 bits)
+Secondary: SwiftShader Device (Subzero)
+Self test: no
+Hardware-class adapters: no
+1280 x 720, 2 samples, 12 measured frames per mode
+Solo median / p95 ms: 17.9997 / 28.0106
+Split median / p95 ms: 24.7769 / 29.0645
+Chosen secondary share: 5%
+Three-frame validation: pass
+Calibration 5%: 27.2265 ms, 2 outlier pixels
+Calibration 10%: 33.9212 ms, 7 outlier pixels
+Calibration 20%: 48.2828 ms, 14 outlier pixels
+Calibration 30%: 62.4455 ms, 22 outlier pixels
+Calibration 40%: 64.2285 ms, 33 outlier pixels
+Calibration 50%: 87.3324 ms, 40 outlier pixels
+Staged 4096 bytes: 0.079979 ms, 0.0512134 GB/s
+Staged 921600 bytes: 0.1969 ms, 4.68055 GB/s
+Staged 3686400 bytes: 0.468231 ms, 7.87304 GB/s
+Check: 2 outliers, mean absolute RGB error 6.22106e-05, peak 38
+Check: 12 outliers, mean absolute RGB error 0.000204355, peak 38
+Check: 10 outliers, mean absolute RGB error 0.000164207, peak 38
