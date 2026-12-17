@@ -4,7 +4,11 @@ Branch: `develop/presentation-runtime`. Do not merge to `main` or tag v1.0 from 
 
 ## Current work
 
-Follow [the roadmap](ROADMAP.md). Processed-output identity, the 5% offload rule, loopback-only workers, and depth-ramp rejection are tested. Encrypted worker transport is the next software task. Helper post, a second display, and peer DMA still require physical validation.
+Follow [the roadmap](ROADMAP.md). Processed-output identity, the 5% offload rule, loopback-only workers, and depth-ramp rejection are tested. Link telemetry now refuses a peer path unless advertisement, activation, integrity, route, BAR1, and a stable link all pass. Those readings are unverified on this machine. Stock NVIDIA is the default backend. An opted-in adapter can select nvdriver or another driver later, and an unavailable adapter falls back to stock. No experimental driver is installed. Encrypted worker transport is the next software task. Helper post, a second display, and peer DMA still require physical validation.
+
+## nvdriver research
+
+Date: 17 December 2026. No driver, firmware, Secure Boot, or Windows security setting was changed. The study and the CPU regressions are in [docs/nvdriver-research.md](docs/nvdriver-research.md). PCIe generation and width, the BAR1 aperture, USB4 or Thunderbolt health, and bidirectional copies from 4 KiB to 256 MiB were not measured. Peer DMA stays disabled.
 
 ## Processed output and both deadlines
 

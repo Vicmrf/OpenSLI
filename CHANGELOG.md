@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep stock NVIDIA as the default copy backend and add an opt-in adapter seam for nvdriver or another driver. Advertised peer support does not select a direct copy.
 - Reject a frozen sharpened sequence. Nineteen duplicate outputs fail order at both 60 and 120 Hz deadlines.
 - Require a 5% measured advantage in pass admission. A 100 ms remote p95 does not beat a 102 ms local p95.
 - Keep the worker on loopback until authenticated encryption exists. Replay protection and timeout recovery run in the worker.

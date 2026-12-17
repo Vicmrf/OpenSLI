@@ -762,13 +762,176 @@ void test_transport_choice() {
     offer.peer_distinct_devices = true;
     expect(choose_transport(offer).path == TransportPath::Staged, "peer without integrity stays staged");
     offer.peer_integrity = true;
-    expect(choose_transport(offer).path == TransportPath::Peer, "peer after integrity");
+    expect(choose_transport(offer).path == TransportPath::Staged, "advertised peer without activation stays staged");
+    offer.peer_activated = true;
+    offer.route_verified = true;
+    offer.route = PhysicalRoute::Internal;
+    offer.link_stable = true;
+    offer.bar_fits = true;
+    expect(choose_transport(offer).path == TransportPath::Peer, "peer after activation, integrity, and a verified route");
+    expect(!decide_route(facts_from_offer(offer)).publish_peer_performance, "peer selection does not publish an unverified speed");
     offer.peer_distinct_devices = false;
     offer.shared_supported = true;
     offer.shared_integrity = true;
     expect(choose_transport(offer).path == TransportPath::SharedHost, "shared host when peer is the same device");
     TransportOffer none;
     expect(choose_transport(none).path == TransportPath::Unavailable, "fail closed");
+}
+
+PeerCapability advertised_only(const void*) { return PeerCapability::Advertised; }
+bool adapter_down(const void*) { return false; }
+
+void test_link_regressions() {
+    const BackendChoice stock = resolve_backend(nullptr);
+    expect(stock.id == DriverBackend::StockNvidia && !stock.experimental && !stock.fell_back && !stock.driver_loaded,
+           "the default backend is stock NVIDIA");
+    const BackendAdapter builtin = stock_nvidia_adapter();
+    const BackendView stock_view = observe_backend(builtin);
+    expect(stock_view.capability == PeerCapability::Unknown && stock_view.activation == PeerActivation::NotAttempted &&
+               stock_view.integrity == PeerIntegrity::NotChecked && !stock_view.route_verified && !stock_view.performance_verified,
+           "stock discovery leaves every peer gate independent and unverified");
+    TopologyObservation invented;
+    invented.negotiated_gen = 5;
+    invented.negotiated_width = 16;
+    invented.capable_gen = 5;
+    invented.capable_width = 16;
+    expect(!interpret_link(invented).verified, "unverified PCIe numbers stay unknown");
+    invented.verified = true;
+    invented.capable_width = 8;
+    expect(!interpret_link(invented).verified, "a wider negotiated link than the capability is rejected");
+    invented.capable_width = 16;
+    const PcieLink read = interpret_link(invented);
+    expect(read.verified && read.negotiated_gen == 5 && read.negotiated_width == 16, "a physical PCIe reading can be recorded");
+    BarObservation bar_obs;
+    bar_obs.aperture_bytes = 256ull << 20;
+    expect(!interpret_bar(bar_obs).verified && !interpret_bar(bar_obs).resize_attempted, "BAR1 is not resized or assumed");
+    bar_obs.verified = true;
+    bar_obs.resizable_bar = true;
+    const Bar1Info bar = interpret_bar(bar_obs);
+    expect(bar.verified && bar.aperture_bytes == (256ull << 20) && !bar.resize_attempted, "a physical BAR1 reading does not resize it");
+
+    BackendAdapter hidden;
+    hidden.id = DriverBackend::ExperimentalNvdriver;
+    hidden.name = "nvdriver";
+    hidden.experimental = true;
+    hidden.opt_in = false;
+    hidden.fns.capability = advertised_only;
+    const BackendChoice refused = resolve_backend(&hidden);
+    expect(refused.id == DriverBackend::StockNvidia && refused.fell_back && !refused.driver_loaded,
+           "an experimental backend without opt-in stays on stock");
+
+    BackendAdapter nvdriver;
+    nvdriver.id = DriverBackend::ExperimentalNvdriver;
+    nvdriver.name = "nvdriver";
+    nvdriver.experimental = true;
+    nvdriver.opt_in = true;
+    nvdriver.fns.capability = advertised_only;
+    nvdriver.fns.available = stock_available;
+    const BackendChoice opted = resolve_backend(&nvdriver);
+    expect(opted.id == DriverBackend::ExperimentalNvdriver && opted.experimental && !opted.fell_back && !opted.driver_loaded,
+           "an opted-in nvdriver adapter can become the active backend");
+    const BackendView advertised = observe_backend(nvdriver);
+    expect(advertised.capability == PeerCapability::Advertised && advertised.activation == PeerActivation::NotAttempted &&
+               advertised.integrity == PeerIntegrity::NotChecked && !advertised.route_verified && !advertised.performance_verified,
+           "advertised peer support does not fill the other gates");
+    RouteFacts from_adapter;
+    from_adapter.staged_integrity = true;
+    from_adapter.distinct_devices = true;
+    from_adapter.link = LinkHealth::Stable;
+    apply_backend_view(from_adapter, advertised);
+    expect(decide_route(from_adapter).path == TransportPath::Staged &&
+               decide_route(from_adapter).why == FallbackReason::FalseAdvertisement,
+           "an opted-in backend still falls back when only support is advertised");
+
+    BackendAdapter external;
+    external.id = DriverBackend::External;
+    external.name = "external";
+    external.experimental = true;
+    external.opt_in = true;
+    external.fns.available = stock_available;
+    expect(resolve_backend(&external).id == DriverBackend::External, "another opted-in driver adapter is selectable");
+
+    nvdriver.fns.available = adapter_down;
+    const BackendChoice down = resolve_backend(&nvdriver);
+    expect(down.id == DriverBackend::StockNvidia && down.fell_back, "an unavailable experimental backend falls back to stock");
+
+    RouteFacts facts;
+    facts.staged_integrity = true;
+    facts.distinct_devices = true;
+    facts.capability = PeerCapability::Advertised;
+    facts.activation = PeerActivation::Failed;
+    facts.link = LinkHealth::Stable;
+    RouteDecision false_peer = decide_route(facts);
+    expect(false_peer.path == TransportPath::Staged && false_peer.why == FallbackReason::FalseAdvertisement,
+           "a peer advertisement that does not activate stays staged");
+
+    facts.capability = PeerCapability::Absent;
+    facts.activation = PeerActivation::Failed;
+    expect(decide_route(facts).path == TransportPath::Staged && decide_route(facts).why == FallbackReason::ActivationFailed,
+           "failed activation falls back to staging");
+
+    facts.capability = PeerCapability::Advertised;
+    facts.activation = PeerActivation::Activated;
+    facts.integrity = PeerIntegrity::Failed;
+    facts.route_verified = true;
+    facts.route = PhysicalRoute::Internal;
+    facts.bar_verified = true;
+    facts.bar_aperture = 32ull << 30;
+    facts.transfer_bytes = 4096;
+    expect(decide_route(facts).why == FallbackReason::IntegrityFailed && decide_route(facts).path == TransportPath::Staged,
+           "failed integrity falls back to staging");
+    const LadderResult corrupt = evaluate_transfer(4096, true, true, true, false, false);
+    expect(corrupt.kind == CopyClass::Corrupt && !corrupt.time_published && !corrupt.hardware_verified,
+           "a corrupted transfer publishes no time");
+
+    facts.integrity = PeerIntegrity::Passed;
+    facts.silent_host_staged = true;
+    expect(decide_route(facts).why == FallbackReason::SilentStaging && decide_route(facts).path == TransportPath::Staged,
+           "a peer claim that staged through the host is not peer");
+    const LadderResult silent = evaluate_transfer(256ull << 20, false, true, false, true, true);
+    expect(silent.kind == CopyClass::SilentHostStaged && !silent.hardware_verified, "silent staging is labeled");
+
+    facts.silent_host_staged = false;
+    facts.link = LinkHealth::Degraded;
+    facts.route = PhysicalRoute::Usb4;
+    expect(decide_route(facts).why == FallbackReason::LinkDegraded && decide_route(facts).path == TransportPath::Staged,
+           "a degraded USB4 link uses host staging");
+    LinkWatch watch;
+    watch.observe(4, 4, true, false);
+    expect(watch.health() == LinkHealth::Stable, "first link sample is the baseline");
+    watch.observe(3, 2, true, false);
+    expect(watch.health() == LinkHealth::Degraded, "a narrower or slower link is degradation");
+    watch.observe(3, 2, false, true);
+    expect(watch.health() == LinkHealth::Disconnected, "surprise removal disconnects the adapter");
+    InflightCopy copy;
+    copy.begin();
+    copy.on_adapter_loss();
+    expect(copy.failed && !copy.busy, "an in-flight copy fails on disconnect");
+    facts.link = LinkHealth::Disconnected;
+    expect(decide_route(facts).path == TransportPath::Unavailable && decide_route(facts).why == FallbackReason::AdapterDisconnected,
+           "a disconnected adapter does not invent a staged success");
+
+    facts.link = LinkHealth::Stable;
+    facts.route = PhysicalRoute::Internal;
+    facts.transfer_bytes = 1ull << 30;
+    facts.bar_aperture = 256ull << 20;
+    expect(decide_route(facts).why == FallbackReason::BarTooSmall, "a copy larger than BAR1 is not peer");
+    facts.transfer_bytes = 4096;
+    facts.bar_aperture = 32ull << 30;
+    facts.route_verified = false;
+    expect(decide_route(facts).why == FallbackReason::RouteUnverified, "peer without a verified route stays unselected");
+    facts.route_verified = true;
+    facts.performance_verified = false;
+    RouteDecision ready = decide_route(facts);
+    expect(ready.path == TransportPath::Peer && !ready.publish_peer_performance, "qualified peer without a measurement publishes no speed");
+
+    LadderPoint ladder[18];
+    expect(fill_transfer_ladder(ladder, 18) == 18, "the ladder has both directions");
+    expect(ladder[0].bytes == 4096 && ladder[0].a_to_b && !ladder[1].a_to_b && ladder[17].bytes == (256ull << 20) && !ladder[17].a_to_b,
+           "the ladder runs from 4 KiB to 256 MiB in both directions");
+    const LadderResult staged = evaluate_transfer(ladder[0].bytes, true, false, false, true, true);
+    expect(staged.kind == CopyClass::HostStaged && staged.time_published && !staged.hardware_verified,
+           "a software ladder result is not a hardware measurement");
 }
 
 int main() {
@@ -792,6 +955,7 @@ int main() {
         test_copy_window();
         test_transport_probe();
         test_transport_choice();
+        test_link_regressions();
     } catch (const std::exception& ex) {
         std::cerr << "EXCEPTION " << ex.what() << "\n";
         return 1;

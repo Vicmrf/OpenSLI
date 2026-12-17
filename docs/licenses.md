@@ -9,5 +9,6 @@
 | Orbit, the scheduler, the upscaler, and the worker protocol | Project source | The repository's own license terms | No third-party image-upscaler source was copied. The resize is Catmull-Rom. |
 | DXVK and vkd3d-proton | Not vendored and not forked | LGPL-2.1+ / LGPL-2.1 | Studied as translation layers. This branch does not ship either. |
 | llama.cpp and ComfyUI | Optional process and loopback HTTP boundaries. No weights and no upstream source are committed. | Their own licenses when a user supplies them | The runtime refuses to launch llama.cpp without an explicit executable and model path. ComfyUI calls are limited to `http://127.0.0.1`. |
+| nvdriver and nvdriver-windows | Read for the peer, BAR1, and eGPU findings in `docs/nvdriver-research.md`. No source, firmware, or package is vendored. | Both repositories state MIT. The Windows GitHub metadata does not advertise an SPDX id, but its `LICENSE` file is MIT. | Not reused. Loading either driver would replace the stock NVIDIA backend. |
 
 No component above is GPL-only code copied into the tree.
