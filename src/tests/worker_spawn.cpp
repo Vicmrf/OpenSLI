@@ -7,6 +7,7 @@
 #include <windows.h>
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <array>
 #include <chrono>
 #include <cstring>
 #include <iostream>
@@ -75,42 +76,52 @@ int main() {
         return 1;
     }
     const uint8_t token[] = {0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77};
-    const auto key = opensli::token_key(token, sizeof(token));
-    auto exchange_on = [&](SOCKET client, const opensli::OrbitJob& job, uint64_t counter, opensli::WorkerResponse& reply) {
+    std::array<uint8_t, 32> key{};
+    if (!opensli::token_key(token, sizeof(token), key)) return 1;
+    opensli::NonceStore client_nonces;
+    if (!opensli::NonceStore::open("client-nonce.bin", client_nonces)) return 1;
+    auto exchange_on = [&](SOCKET client, const opensli::OrbitJob& job, opensli::WorkerResponse& reply) {
+        uint32_t salt = 0;
+        uint64_t counter = 0;
+        if (!client_nonces.issue(salt, counter)) return false;
         auto plain = opensli::encode_request(token, sizeof(token), job);
-        auto sealed = opensli::seal_buffer(key.data(), key.size(), plain.data(), plain.size(), counter, 0);
+        auto sealed = opensli::seal_buffer(key.data(), key.size(), plain.data(), plain.size(), salt, counter, 0);
+        if (sealed.empty()) return false;
         size_t sent = 0;
         while (sent < sealed.size()) {
             const int n = send(client, reinterpret_cast<const char*>(sealed.data() + sent), static_cast<int>(sealed.size() - sent), 0);
             if (n <= 0) return false;
             sent += static_cast<size_t>(n);
         }
-        uint8_t header[24];
+        uint8_t header[opensli::kSealHeaderBytes];
         size_t got = 0;
         while (got < sizeof(header)) {
             const int n = recv(client, reinterpret_cast<char*>(header + got), static_cast<int>(sizeof(header) - got), 0);
             if (n <= 0) return false;
             got += static_cast<size_t>(n);
         }
-        const uint32_t nbytes = header[20] | (header[21] << 8) | (header[22] << 16) | (header[23] << 24);
-        if (nbytes == 0 || nbytes > opensli::kMaxPayload) return false;
-        std::vector<uint8_t> message(24u + nbytes + 16u);
-        std::memcpy(message.data(), header, 24);
+        const opensli::SealHeader parsed = opensli::parse_seal_header(header, sizeof(header));
+        if (!parsed.ok || parsed.nbytes > opensli::kMaxPayload) return false;
+        std::vector<uint8_t> message(opensli::kSealHeaderBytes + parsed.nbytes + 16u);
+        std::memcpy(message.data(), header, opensli::kSealHeaderBytes);
         got = 0;
-        while (got < nbytes + 16u) {
-            const int n = recv(client, reinterpret_cast<char*>(message.data() + 24 + got), static_cast<int>(nbytes + 16u - got), 0);
+        while (got < parsed.nbytes + 16u) {
+            const int n = recv(client, reinterpret_cast<char*>(message.data() + opensli::kSealHeaderBytes + got),
+                               static_cast<int>(parsed.nbytes + 16u - got), 0);
             if (n <= 0) return false;
             got += static_cast<size_t>(n);
         }
         std::vector<uint8_t> opened;
+        uint32_t response_salt = 0;
         uint64_t response_counter = 0;
-        if (!opensli::open_buffer(key.data(), key.size(), message.data(), message.size(), 1, response_counter, opened)) return false;
+        if (!opensli::open_buffer(key.data(), key.size(), message.data(), message.size(), 1, response_salt, response_counter, opened))
+            return false;
         reply = opensli::decode_response(opened.data(), opened.size());
         return true;
     };
     opensli::OrbitJob job{320, 180, 2, 3, 1};
     opensli::WorkerResponse response;
-    if (!exchange_on(socket_handle, job, 3, response)) {
+    if (!exchange_on(socket_handle, job, response)) {
         std::cerr << "sealed response failed\n" << output;
         TerminateProcess(process.hProcess, 1);
         return 1;
@@ -207,7 +218,7 @@ int main() {
         }
         opensli::OrbitJob again = job;
         again.tick = tick;
-        const bool ok = exchange_on(client, again, tick, reply);
+        const bool ok = exchange_on(client, again, reply);
         closesocket(client);
         return ok;
     };

@@ -91,18 +91,31 @@ int main(int argc, char** argv) {
         if ((source_set || destination_set) && !link) throw std::invalid_argument("--source and --destination require --link");
         if (link) {
             const auto ids = opensli::vulkan_gpu_ids();
-            const opensli::StockSnapshot stock = opensli::read_stock_nvidia(ids, "link-baseline.txt");
+            if (ids.empty() || source_index < 0 || source_index >= static_cast<int>(ids.size())) {
+                std::cout << "link_error the requested source adapter is not in the Vulkan list\n";
+                return 1;
+            }
+            const opensli::ExternalGpuId source_id = ids[static_cast<size_t>(source_index)];
+            const opensli::StockSnapshot stock = opensli::read_stock_nvidia(ids, "link-baseline.txt", source_index);
             std::cout << opensli::format_stock_snapshot(stock);
             const opensli::LadderReport ladder = opensli::measure_staged_ladder(source_index, destination_index);
             std::cout << opensli::format_ladder(ladder);
+            const opensli::OverlapReport overlap = opensli::measure_concurrent_copies(source_index);
+            std::cout << opensli::format_overlap(overlap);
+            const opensli::ClockReport clock = opensli::measure_clock(source_index);
+            std::cout << opensli::format_clock(clock);
             opensli::LinkPhaseReport phases;
-            if (stock.error.empty() && !stock.pci.empty() && !ids.empty()) {
+            const bool identity = stock.error.empty() && stock.vulkan_matched && stock.pci == source_id.pci;
+            if (identity) {
                 phases = opensli::measure_link_phases(stock.pci, [&](std::atomic<bool>& run, std::atomic<bool>& ready) {
-                    opensli::keep_adapter_busy(ids.front(), run, ready);
+                    opensli::keep_adapter_busy(source_id, run, ready);
                 });
                 std::cout << opensli::format_link_phases(phases);
+            } else if (stock.error.empty()) {
+                phases.error = "link measurement identity did not match the requested adapter";
+                std::cout << "phase_error " << phases.error << "\n";
             }
-            if (!stock.error.empty() || !ladder.error.empty() || !phases.error.empty()) return 1;
+            if (!stock.error.empty() || !ladder.error.empty() || !phases.error.empty() || !overlap.error.empty() || !clock.error.empty()) return 1;
         }
         if (transport) {
             const opensli::TransportReport report = opensli::measure_transports(depth ? depth : 2);

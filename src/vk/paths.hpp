@@ -81,6 +81,34 @@ struct LadderReport {
 // This is not a peer or USB4 measurement.
 LadderReport measure_staged_ladder(int source_index = 0, int destination_index = 0);
 std::string format_ladder(const LadderReport& report);
+
+struct OverlapReport {
+    std::string error;
+    bool same_adapter = false;
+    bool peer = false;
+    bool integrity = false;
+    double wall_ms = 0;
+    double forward_ms = 0;
+    double reverse_ms = 0;
+    Evidence evidence = Evidence::Unknown;
+};
+
+struct ClockReport {
+    std::string error;
+    std::string note;
+    bool supported = false;
+    double period_ns = 0;
+    double device_delta_ns = 0;
+    double host_delta_ns = 0;
+    uint64_t max_deviation_ns = 0;
+};
+
+// Two staged copies on one physical adapter. This does not establish peer DMA.
+OverlapReport measure_concurrent_copies(int adapter_index);
+std::string format_overlap(const OverlapReport& report);
+// Back-to-back calibrated device and host timestamps, when the device advertises them.
+ClockReport measure_clock(int adapter_index);
+std::string format_clock(const ClockReport& report);
 std::vector<ExternalGpuId> vulkan_gpu_ids();
 void keep_adapter_busy(const ExternalGpuId& id, std::atomic<bool>& run, std::atomic<bool>& ready);
 std::vector<uint32_t> render_primary_frame(uint32_t width, uint32_t height);

@@ -79,15 +79,29 @@ struct StockSnapshot {
     std::vector<StockGpu> gpus;
 };
 
+struct LinkSample {
+    std::string timestamp;
+    std::string pci;
+    std::string error;
+    StockField utilization;
+    StockField gen_current;
+    StockField gen_max;
+    StockField width_current;
+    StockField width_max;
+    bool matches_query = false;
+};
+
 struct LinkPhaseReport {
     LinkReading idle;
     LinkReading during;
     LinkReading after;
+    std::vector<LinkSample> load_checks;
     std::string note;
     std::string error;
 };
 
-StockSnapshot read_stock_nvidia(const std::vector<ExternalGpuId>& vulkan, const std::string& baseline_path = {});
+StockSnapshot read_stock_nvidia(const std::vector<ExternalGpuId>& vulkan, const std::string& baseline_path = {}, int prefer = 0);
+LinkSample read_link_sample(const std::string& pci);
 LinkReading read_nvidia_link(const std::string& pci);
 std::string format_stock_snapshot(const StockSnapshot& snapshot);
 std::string format_link_phases(const LinkPhaseReport& report);
@@ -137,11 +151,24 @@ LinkPhaseReport measure_link_phases(const std::string& pci, Busy&& busy) {
         return report;
     }
     report.during = read_nvidia_link(pci);
+    report.load_checks.push_back(read_link_sample(pci));
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    report.load_checks.push_back(read_link_sample(pci));
+    bool matched = !report.load_checks.empty();
+    for (auto& sample : report.load_checks) {
+        sample.matches_query = sample.error.empty() && sample.gen_current.known && sample.width_current.known &&
+                               report.during.gen_current.known && report.during.width_current.known &&
+                               sample.gen_current.value == report.during.gen_current.value &&
+                               sample.width_current.value == report.during.width_current.value;
+        matched = matched && sample.matches_query;
+    }
     run.store(false);
     worker.join();
     std::this_thread::sleep_for(std::chrono::seconds(1));
     report.after = read_nvidia_link(pci);
     report.note = explain_link_phases(report.idle, report.during, report.after);
+    report.note += matched ? " The query-gpu generation and width matched nvidia-smi -q during load."
+                           : " A query-gpu load sample did not match nvidia-smi -q. Both readings are reported. No firmware was changed.";
     if (!report.idle.gen_current.known || !report.during.gen_current.known || !report.after.gen_current.known) {
         report.error = "a link phase was not read";
     }

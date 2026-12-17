@@ -25,7 +25,7 @@ std::string trim(std::string text) {
     return text;
 }
 
-std::string capture_nvidia_smi(std::string& error) {
+std::string capture_nvidia_smi(std::string& error, const wchar_t* args = L"-q") {
     error.clear();
     wchar_t path[MAX_PATH];
     if (!SearchPathW(nullptr, L"nvidia-smi.exe", nullptr, MAX_PATH, path, nullptr)) {
@@ -49,7 +49,8 @@ std::string capture_nvidia_smi(std::string& error) {
     startup.hStdError = write_pipe;
     std::wstring command = L"\"";
     command += path;
-    command += L"\" -q";
+    command += L"\" ";
+    command += args;
     PROCESS_INFORMATION process{};
     if (!CreateProcessW(path, command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process)) {
         CloseHandle(read_pipe);
@@ -73,7 +74,19 @@ std::string capture_nvidia_smi(std::string& error) {
             }
         }
         const DWORD wait = WaitForSingleObject(process.hProcess, 50);
-        if (wait == WAIT_OBJECT_0) break;
+        if (wait == WAIT_OBJECT_0) {
+            for (;;) {
+                DWORD remaining = 0;
+                if (!PeekNamedPipe(read_pipe, nullptr, 0, nullptr, &remaining, nullptr) || !remaining || output.size() >= kQueryBoundBytes) break;
+                const size_t room = kQueryBoundBytes - output.size();
+                std::string chunk(std::min(room, static_cast<size_t>(remaining)), '\0');
+                DWORD read = 0;
+                if (!ReadFile(read_pipe, chunk.data(), static_cast<DWORD>(chunk.size()), &read, nullptr) || !read) break;
+                chunk.resize(read);
+                output += chunk;
+            }
+            break;
+        }
         if (std::chrono::steady_clock::now() >= deadline || output.size() >= kQueryBoundBytes) {
             TerminateProcess(process.hProcess, 1);
             bounded = true;
@@ -404,6 +417,51 @@ void apply_baseline(StockSnapshot& snapshot, const std::string& path) {
 }
 }  // namespace
 
+std::vector<std::string> split_csv(const std::string& line) {
+    std::vector<std::string> fields;
+    std::string current;
+    for (char c : line) {
+        if (c == ',') {
+            fields.push_back(trim(current));
+            current.clear();
+        } else if (c != '\r') {
+            current.push_back(c);
+        }
+    }
+    fields.push_back(trim(current));
+    return fields;
+}
+
+LinkSample read_link_sample(const std::string& pci) {
+    LinkSample sample;
+    sample.pci = pci;
+    std::string error;
+    const std::string query = capture_nvidia_smi(
+        error, L"--query-gpu=timestamp,utilization.gpu,pcie.link.gen.current,pcie.link.gen.max,pcie.link.width.current,pcie.link.width.max,pci.bus_id --format=csv,noheader");
+    if (query.empty()) {
+        sample.error = error.empty() ? "nvidia-smi query-gpu did not return a row" : error;
+        return sample;
+    }
+    std::istringstream lines(query);
+    std::string line;
+    while (std::getline(lines, line)) {
+        if (trim(line).empty()) continue;
+        const std::vector<std::string> fields = split_csv(line);
+        if (fields.size() < 7 || !pci_equal(fields[6], pci)) continue;
+        sample.timestamp = fields[0];
+        sample.utilization = detected_int(parse_int(fields[1]), "nvidia-smi --query-gpu");
+        sample.gen_current = detected_int(parse_int(fields[2]), "nvidia-smi --query-gpu");
+        sample.gen_max = detected_int(parse_int(fields[3]), "nvidia-smi --query-gpu");
+        sample.width_current = detected_int(parse_int(fields[4]), "nvidia-smi --query-gpu");
+        sample.width_max = detected_int(parse_int(fields[5]), "nvidia-smi --query-gpu");
+        const PciLoc loc = parse_pci(fields[6]);
+        if (loc.ok) sample.pci = canonical_pci(loc);
+        return sample;
+    }
+    sample.error = "query-gpu did not list the requested PCI address";
+    return sample;
+}
+
 LinkReading read_nvidia_link(const std::string& pci) {
     LinkReading reading;
     reading.pci = pci;
@@ -427,7 +485,7 @@ LinkReading read_nvidia_link(const std::string& pci) {
     return reading;
 }
 
-StockSnapshot read_stock_nvidia(const std::vector<ExternalGpuId>& vulkan, const std::string& baseline_path) {
+StockSnapshot read_stock_nvidia(const std::vector<ExternalGpuId>& vulkan, const std::string& baseline_path, int prefer) {
     StockSnapshot snapshot;
     snapshot.experimental_loaded = false;
     snapshot.assumed_first = false;
@@ -470,7 +528,12 @@ StockSnapshot read_stock_nvidia(const std::vector<ExternalGpuId>& vulkan, const 
         snapshot.detail = "Discovery listed the stock devices and selected none.";
         return snapshot;
     }
-    const int selected = find_gpu(gpus, vulkan.front());
+    if (prefer < 0 || prefer >= static_cast<int>(vulkan.size())) {
+        snapshot.error = "the requested adapter is outside the Vulkan list";
+        snapshot.detail = "The first listed GPU was not substituted for the requested adapter.";
+        return snapshot;
+    }
+    const int selected = find_gpu(gpus, vulkan[static_cast<size_t>(prefer)]);
     if (selected < 0) {
         snapshot.error = "no stock GPU matched the Vulkan PCI address and UUID";
         snapshot.detail = "A listed NVIDIA device was not substituted for the requested adapter.";
@@ -559,6 +622,20 @@ std::string format_link_phases(const LinkPhaseReport& report) {
     line("link_idle", report.idle);
     line("link_load", report.during);
     line("link_after", report.after);
+    for (size_t index = 0; index < report.load_checks.size(); ++index) {
+        const LinkSample& sample = report.load_checks[index];
+        out << "link_query " << index
+            << " timestamp " << (sample.timestamp.empty() ? "unknown" : sample.timestamp)
+            << " util " << (sample.utilization.known ? std::to_string(sample.utilization.value) : "unknown")
+            << " gen " << (sample.gen_current.known ? std::to_string(sample.gen_current.value) : "unknown")
+            << " width " << (sample.width_current.known ? std::to_string(sample.width_current.value) : "unknown")
+            << " max_gen " << (sample.gen_max.known ? std::to_string(sample.gen_max.value) : "unknown")
+            << " max_width " << (sample.width_max.known ? std::to_string(sample.width_max.value) : "unknown")
+            << " matches_query " << (sample.matches_query ? "yes" : "no")
+            << " evidence " << evidence_label(sample.gen_current.evidence);
+        if (!sample.error.empty()) out << " error " << sample.error;
+        out << "\n";
+    }
     out << report.note << "\n";
     return out.str();
 }

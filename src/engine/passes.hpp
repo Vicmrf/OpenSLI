@@ -56,6 +56,14 @@ public:
 
     int inflight() const { return static_cast<int>(inflight_.size()); }
 
+    // A failed remote pass leaves the scheduler queue and is not a remote success.
+    bool abandon(const Frame& frame, Scheduler& scheduler, double now_ms) {
+        if (inflight_.empty() || !(inflight_.front().frame == frame)) return false;
+        scheduler.complete(frame, now_ms);
+        inflight_.erase(inflight_.begin());
+        return true;
+    }
+
 private:
     struct Inflight {
         Pass pass;
@@ -75,5 +83,28 @@ private:
 
     std::vector<Inflight> inflight_;
 };
+
+struct EngineAttempt {
+    bool admitted = false;
+    bool remote_completed = false;
+    bool fell_back = false;
+};
+
+inline EngineAttempt attempt_engine_pass(PassList& passes, const Pass& pass, Scheduler& scheduler, double now_ms, bool remote_failed) {
+    EngineAttempt attempt;
+    if (!passes.admit(pass, scheduler, now_ms)) {
+        attempt.fell_back = pass.local_fallback;
+        return attempt;
+    }
+    attempt.admitted = true;
+    const Frame frame{pass.id, pass.deadline_ms, pass.epoch};
+    if (remote_failed) {
+        attempt.fell_back = passes.abandon(frame, scheduler, now_ms);
+        attempt.remote_completed = false;
+        return attempt;
+    }
+    attempt.remote_completed = true;
+    return attempt;
+}
 
 }  // namespace opensli

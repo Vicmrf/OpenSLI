@@ -4,7 +4,7 @@ Branch: `develop/presentation-runtime`. Do not merge to `main` or tag v1.0 from 
 
 ## Current work
 
-Follow [the roadmap](ROADMAP.md). Stock NVIDIA stays the default backend. The 17 December link run below is one RTX 5090. It is not a second-GPU, peer, or USB4 result. Loopback workers now seal their messages. Non-loopback stays disabled. Helper post, a second display, and peer DMA still require physical validation.
+Follow [the roadmap](ROADMAP.md). Stock NVIDIA stays the default backend. The link runs below are one RTX 5090. They are not a second-GPU, peer, or USB4 result. Loopback workers seal with AES-GCM and a persisted nonce counter. Non-loopback stays disabled. Helper post, a second display, and peer DMA still require physical validation.
 
 ## Link identity and split timing
 
@@ -24,9 +24,23 @@ Staged copies on that same adapter, three samples, pattern checked. `transfer_ms
 
 Moving-scene deadlines of 1000/60 ms and 1000/120 ms both presented 20 native and 20 processed frames in order. Rejected processed images present the native frame and are not counted as processed successes. The 120 Hz static budget trial admitted sharpen and then fell back for all 30 frames; that is a deadline result on one adapter, not a speedup.
 
+## Link cross-check and transfer timing
+
+Date: 17 December 2026. No firmware, driver, or security setting was changed. `GpuTests` passed after the second `nvidia-smi` reader was fixed to drain the pipe when the process exits.
+
+A quiet `nvidia-smi --query-gpu` row at `2026/12/17 18:27:19.605` read utilization 9%, generation 1 of 5, and width 2 of 16. That sample was not taken under the sustained load.
+
+During an orbit load on `0000:01:00.0`, `nvidia-smi -q` read generation 5 and width 2 at idle, under the load, and one second after it. Two `--query-gpu` rows agreed: `2026/12/17 18:33:01.045` and `2026/12/17 18:33:01.376`, utilization 27%, generation 5, width 2. Width stayed at 2 of 16 while the GPU reported 27% utilization. Generation can sit at 1 when the card is quiet and at 5 while it is busy. This is a detected stock-driver reading, not a USB4 attribution.
+
+`VK_KHR_calibrated_timestamps` is supported. One back-to-back pair used a 1 ns device period, a device delta of 3232 ns, a host delta of 3200 ns, and a maximum deviation of 1536 ns. That is not input-to-photon.
+
+Two staged copies ran at the same time on this adapter. Wall time was 1.5879 ms. The forward transfer was 0.2076 ms and the reverse transfer was 0.2162 ms. Integrity passed. Peer was not used.
+
+`transfer_ms` no longer includes pattern fill or unused-buffer clearing. On this instrument, 4 KiB medians were 0.0877 ms and 0.1197 ms, 256 MiB medians were 54.6888 ms and 54.4688 ms, and 4K RGBA8 medians were 6.4439 ms and 6.4665 ms. The table above included the fill, so the two sets are not the same measurement. End-to-end time still validates the full buffer.
+
 ## Simulated multi-GPU policy
 
-`src/runtime/orchestration.hpp` orders work by class and deadline, refuses a remote placement that misses the deadline or the 5% gate, and keeps adapter memory separate. Profiles go stale when the driver or resolution changes. Topologies that need the RTX 5080 stay pending. The tests are CPU-only and are not hardware measurements. See [israel-multi-gpu-research.md](docs/israel-multi-gpu-research.md).
+`src/runtime/orchestration.hpp` orders work by class and deadline. Remote execution scale applies only to GPU time. Transfer, queue, sync, compositing, and margin stay unscaled. A negative cost or a bad timestamp is rejected. The async graph refuses a blocked completion, a cycle, a missing dependency, and an invalid queue. Adapter memory stays separate. Profiles go stale when the driver or resolution changes. Topologies that need the RTX 5080 stay pending. The tests are CPU-only and are not hardware measurements. See [israel-multi-gpu-research.md](docs/israel-multi-gpu-research.md).
 
 ## Stock driver discovery
 
@@ -82,7 +96,7 @@ Moving scene, identity taken from the collected shader output. Both runs reporte
 
 Static 30-frame totals from the same two processes: at 16.6667 ms, native 0.131300/0.331000/0.358600 and primary 0.459700/0.740500/0.953000. At 8.33333 ms, native 0.191900/0.406700/0.578200 and primary 0.499450/0.728700/0.786500. Processed on time was 30 in both static trials.
 
-`PassList::admit` rejects a remote p95 of 100 ms against a local p95 of 102 ms. It admits 106 ms local, which is at least 5% above that remote sample. An all-zero depth plane fails `check_planes`. The worker binds 127.0.0.1, refuses `--lan`, rejects a repeated nonce, and can accept a later nonce after a timeout. Authenticated encryption is not implemented, so non-loopback stays off.
+`PassList::admit` rejects a remote p95 of 100 ms against a local p95 of 102 ms. It admits 106 ms local, which is at least 5% above that remote sample. An all-zero depth plane fails `check_planes`. The worker binds 127.0.0.1, refuses `--lan`, seals loopback messages with AES-GCM, and rejects a repeated seal nonce. The next counter is stored before it is used. Non-loopback stays off.
 
 ## Marker identity
 

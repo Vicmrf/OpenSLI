@@ -141,15 +141,18 @@ struct Device {
         VK(vkBindBufferMemory(d,buf.b,buf.m,0));
         if(cpu)VK(vkMapMemory(d,buf.m,0,bytes+extraStage,0,&buf.ptr));
     }
-    void init(const Pixels& code){
+    void init(const Pixels& code, const char* extra_extension=nullptr){
         if(bytes+historyBytes>a.prop.limits.maxStorageBufferRange)throw runtime_error("Output exceeds storage buffer limits");
         float priority=1;
         VkDeviceQueueCreateInfo qc{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
         qc.queueFamilyIndex=a.family; qc.queueCount=1; qc.pQueuePriorities=&priority;
         VkDeviceCreateInfo dc{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
         dc.queueCreateInfoCount=1; dc.pQueueCreateInfos=&qc;
-        const char* ext=VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME;
-        if(a.hostAlignment){dc.enabledExtensionCount=1;dc.ppEnabledExtensionNames=&ext;}
+        const char* names[2]={};
+        uint32_t ext_count=0;
+        if(a.hostAlignment) names[ext_count++]=VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME;
+        if(extra_extension&&extra_extension[0]) names[ext_count++]=extra_extension;
+        if(ext_count){dc.enabledExtensionCount=ext_count;dc.ppEnabledExtensionNames=names;}
         VK(vkCreateDevice(a.handle,&dc,nullptr,&d));
         vkGetDeviceQueue(d,a.family,0,&q);
         alloc(local,false);alloc(stage,true);exchange=stage.b;

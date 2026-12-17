@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <deque>
@@ -107,5 +108,16 @@ private:
     std::deque<Task> present_;
     std::deque<Task> infer_;
 };
+
+// Cooperative chunks. A set cancel flag stops the remaining chunks and does not count them as finished.
+inline int service_chunks(int count, const std::atomic<bool>* cancel) {
+    int done = 0;
+    if (count < 0) return 0;
+    for (int i = 0; i < count; ++i) {
+        if (cancel && cancel->load()) break;
+        ++done;
+    }
+    return done;
+}
 
 }  // namespace opensli

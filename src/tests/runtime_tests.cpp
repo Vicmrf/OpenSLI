@@ -25,7 +25,10 @@
 #include "../../include/opensli.h"
 #include "../../include/opensli_backend.h"
 
+#include <array>
 #include <atomic>
+#include <cstdio>
+#include <limits>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -245,6 +248,23 @@ void test_service_and_passes() {
     expect(reclaim.reclaim_inference() == 1, "gaming priority reclaims queued inference");
     Task kept;
     expect(reclaim.next(kept) == AdmitCode::Ok && kept.id == 11, "presentation was not reclaimed");
+    std::atomic<bool> stop{false};
+    expect(service_chunks(4, &stop) == 4, "chunks finish when cancellation is clear");
+    stop.store(true);
+    expect(service_chunks(4, &stop) == 0, "a set cancel flag finishes no chunk");
+    Scheduler engine(2, 0);
+    for (int i = 0; i < 20; ++i) engine.observe(100, 0, 0);
+    Pass engine_pass = thin;
+    engine_pass.id = 7;
+    engine_pass.local_p95_ms = 106;
+    engine_pass.deadline_ms = 1000;
+    PassList engine_list;
+    const EngineAttempt failed = attempt_engine_pass(engine_list, engine_pass, engine, 0, true);
+    expect(failed.admitted && failed.fell_back && !failed.remote_completed && engine_list.inflight() == 0 && engine.pending() == 0,
+           "a failed engine pass falls back and leaves the queue");
+    engine_pass.id = 8;
+    const EngineAttempt ran = attempt_engine_pass(engine_list, engine_pass, engine, 0, false);
+    expect(ran.admitted && ran.remote_completed && !ran.fell_back && engine_list.inflight() == 1, "an accepted engine pass stays in flight");
 }
 
 void test_orchestration() {
@@ -291,6 +311,20 @@ void test_orchestration() {
     job.bytes = 1;
     expect(place_work(job, absent, 0).claim == ClaimState::Simulated && place_work(job, absent, 0).where == PlaceResult::Local,
            "an absent adapter is not a hardware route");
+    SimAdapter twice{1, "scaled", 16ull << 30, 0, 2.0, true, false};
+    WorkItem scaled;
+    scaled.kind = WorkClass::Inference;
+    scaled.eligible_to_move = true;
+    scaled.deadline_ms = 100;
+    scaled.local = {0, 0, 40, 0, 0, 0, 0};
+    scaled.remote = {10, 0, 5, 10, 0, 0, 0};
+    expect(place_work(scaled, twice, 0).where == PlaceResult::Remote, "execution scale does not multiply the transfers");
+    scaled.remote.exec_ms = -1;
+    expect(place_work(scaled, twice, 0).where == PlaceResult::Rejected, "a negative cost is rejected");
+    scaled.remote.exec_ms = 5;
+    scaled.ready_ms = 80;
+    expect(place_work(scaled, twice, 0).where == PlaceResult::Local, "work that is not ready yet can miss the deadline");
+    expect(place_work(scaled, twice, std::numeric_limits<double>::quiet_NaN()).where == PlaceResult::Rejected, "a bad timestamp is rejected");
     Residency memory({SimAdapter{0, "5090", 100, 0, 1, true, false}, SimAdapter{1, "5080", 40, 0, 1, true, false}});
     expect(memory.allocate(1, 0, 80, true) && memory.allocate(2, 1, 30, false) && memory.pooled() == 0, "domains stay separate");
     expect(!memory.allocate(3, 1, 20, false), "the second domain cannot borrow from the first");
@@ -320,6 +354,21 @@ void test_orchestration() {
     AsyncGraph steal(2, 4);
     expect(steal.submit(GraphNode{4, {}, WorkClass::Presentation, false, false, 0}) && !steal.steal(0, 1), "presentation does not move");
     expect(steal.submit(GraphNode{5, {}, WorkClass::Background, false, false, 0}) && steal.steal(0, 1), "eligible background work can move");
+    AsyncGraph dependencies(1, 4);
+    expect(dependencies.submit(GraphNode{1, {}, WorkClass::Batch, false, false, 0}), "root node");
+    expect(!dependencies.submit(GraphNode{2, {99}, WorkClass::Batch, false, false, 0}), "an unknown dependency is rejected");
+    expect(!dependencies.submit(GraphNode{2, {2}, WorkClass::Batch, false, false, 0}), "a self cycle is rejected");
+    expect(!dependencies.submit(GraphNode{2, {1}, WorkClass::Batch, false, false, 3}), "a queue outside the graph is rejected");
+    expect(dependencies.submit(GraphNode{2, {1}, WorkClass::Background, false, false, 0}), "a dependent node");
+    expect(!dependencies.complete(2), "a blocked node cannot complete");
+    expect(!dependencies.steal(0, 0) && dependencies.cancel(1) == 2, "cancellation reaches the dependent node");
+    expect(dependencies.retained() == 0, "cancelled nodes are released");
+    AsyncGraph retained_graph(1, 2);
+    for (int id = 10; id < 14; ++id) {
+        expect(retained_graph.submit(GraphNode{id, {}, WorkClass::Batch, false, false, 0}) && retained_graph.complete(id) &&
+                   retained_graph.retained() == 0,
+               "finished nodes do not accumulate");
+    }
 }
 
 void test_protocol() {
@@ -346,16 +395,41 @@ void test_protocol() {
     expect(decode_response(claimed.data(), claimed.size()).status == WorkerStatus::TooLarge, "bounded payload");
     expect(!tokens_equal(token, token, 0), "empty token");
 #ifdef _WIN32
-    const auto key = token_key(token, sizeof(token));
+    std::array<uint8_t, 32> key{};
+    expect(!token_key(nullptr, 0, key) && key[0] == 0, "key derivation failure does not produce a key");
+    expect(token_key(token, sizeof(token), key), "token derives a key");
+    std::remove("nonce-test.bin");
+    NonceStore store;
+    expect(NonceStore::open("nonce-test.bin", store), "nonce store creates a counter");
+    uint32_t salt_a = 0, salt_b = 0;
+    uint64_t counter_a = 0, counter_b = 0;
+    expect(store.issue(salt_a, counter_a) && store.issue(salt_b, counter_b), "two nonces are issued");
+    expect(salt_a == salt_b && counter_a != counter_b && counter_b == counter_a + 1, "issued counters are unique");
+    NonceStore restarted;
+    expect(NonceStore::open("nonce-test.bin", restarted) && restarted.salt() == salt_a && restarted.next_counter() == counter_b + 1,
+           "a restart continues the counter");
+    uint32_t salt_c = 0;
+    uint64_t counter_c = 0;
+    expect(restarted.issue(salt_c, counter_c) && counter_c == counter_b + 1, "the restarted store does not reuse a counter");
     const uint8_t body[] = {'o', 'k'};
-    auto sealed = seal_buffer(key.data(), key.size(), body, sizeof(body), 7, 0);
+    auto sealed = seal_buffer(key.data(), key.size(), body, sizeof(body), salt_a, counter_a, 0);
+    auto retry = seal_buffer(key.data(), key.size(), body, sizeof(body), salt_b, counter_b, 1);
+    expect(!sealed.empty() && !retry.empty() && sealed != retry, "a retry uses a different nonce");
     std::vector<uint8_t> opened;
-    uint64_t counter = 0;
-    expect(open_buffer(key.data(), key.size(), sealed.data(), sealed.size(), 0, counter, opened) && counter == 7 &&
-               opened.size() == 2 && opened[0] == 'o',
+    uint32_t opened_salt = 0;
+    uint64_t opened_counter = 0;
+    expect(open_buffer(key.data(), key.size(), sealed.data(), sealed.size(), 0, opened_salt, opened_counter, opened) &&
+               opened_salt == salt_a && opened_counter == counter_a && opened.size() == 2 && opened[0] == 'o',
            "sealed payload round-trips");
+    SeenNonces seen;
+    expect(seen.accept(opened_salt, opened_counter) && !seen.accept(opened_salt, opened_counter), "a repeated nonce is rejected");
+    expect(seen.accept(opened_salt, opened_counter + 1), "the next nonce is accepted");
     sealed.back() ^= 1;
-    expect(!open_buffer(key.data(), key.size(), sealed.data(), sealed.size(), 0, counter, opened), "a tampered seal is rejected");
+    expect(!open_buffer(key.data(), key.size(), sealed.data(), sealed.size(), 0, opened_salt, opened_counter, opened),
+           "a tampered seal is rejected");
+    std::array<uint8_t, 32> zero{};
+    expect(seal_buffer(zero.data(), zero.size(), body, sizeof(body), salt_a, counter_a, 0).empty(), "an all-zero key is not used");
+    std::remove("nonce-test.bin");
 #endif
 }
 

@@ -3,6 +3,7 @@
 #include "../net/session.hpp"
 #include "../transport/link.hpp"
 #include <algorithm>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -81,6 +82,21 @@ inline void order_work(std::vector<WorkItem>& items, double now_ms, double starv
     });
 }
 
+inline bool cost_parts_ok(const CostParts& cost) {
+    const double parts[] = {cost.input_ms, cost.queue_ms, cost.exec_ms, cost.output_ms, cost.sync_ms, cost.composite_ms, cost.margin_ms};
+    for (double part : parts) {
+        if (!std::isfinite(part) || part < 0) return false;
+    }
+    return true;
+}
+
+// Execution scale applies only to GPU execution. Transfer, queue, sync,
+// compositing and margin stay at their measured values. The deadline is absolute.
+inline double remote_prediction(const CostParts& cost, double exec_scale) {
+    return cost.input_ms + cost.queue_ms + cost.exec_ms * exec_scale + cost.output_ms + cost.sync_ms + cost.composite_ms +
+           cost.margin_ms;
+}
+
 // Presentation stays on its home adapter. A remote placement needs the existing
 // 5% advantage and a total that still meets the deadline. Results are simulated
 // unless the caller has a physical measurement, which this function never invents.
@@ -88,23 +104,21 @@ inline PlaceDecision place_work(const WorkItem& item, const SimAdapter& remote, 
     PlaceDecision decision;
     decision.claim = ClaimState::Simulated;
     decision.adapter = item.home;
-    if (!std::isfinite(item.local.total()) || !std::isfinite(item.remote.total()) || item.local.total() < 0 || item.remote.total() < 0) {
-        decision.reason = "missing cost";
+    if (!std::isfinite(now_ms) || now_ms < 0 || !std::isfinite(item.ready_ms) || item.ready_ms < 0 ||
+        !std::isfinite(item.deadline_ms) || item.deadline_ms < item.ready_ms || !std::isfinite(remote.exec_scale) ||
+        remote.exec_scale <= 0 || !cost_parts_ok(item.local) || !cost_parts_ok(item.remote)) {
+        decision.where = PlaceResult::Rejected;
+        decision.reason = "invalid timestamp or cost";
         return decision;
     }
-    if (item.kind == WorkClass::Presentation || !item.eligible_to_move || !remote.simulated && !remote.physical) {
+    if (item.kind == WorkClass::Presentation || !item.eligible_to_move || (!remote.simulated && !remote.physical)) {
         decision.where = PlaceResult::Local;
         decision.reason = "presentation and unmeasured adapters stay local";
         return decision;
     }
-    if (!remote.physical && !remote.simulated) {
-        decision.where = PlaceResult::Local;
-        decision.claim = ClaimState::PendingPhysical;
-        decision.reason = "the secondary adapter is not connected";
-        return decision;
-    }
-    const double predicted = item.remote.total() * (remote.exec_scale > 0 ? remote.exec_scale : 1);
-    if (now_ms + predicted > item.deadline_ms) {
+    const double start_ms = now_ms > item.ready_ms ? now_ms : item.ready_ms;
+    const double predicted = remote_prediction(item.remote, remote.exec_scale);
+    if (!std::isfinite(predicted) || predicted < 0 || start_ms + predicted > item.deadline_ms) {
         decision.where = PlaceResult::Local;
         decision.reason = "remote prediction misses the deadline";
         return decision;
@@ -293,8 +307,15 @@ public:
     }
 
     bool submit(GraphNode node) {
-        if (inflight_ >= bound_) return false;
+        reclaim();
+        if (inflight_ >= bound_ || static_cast<int>(nodes_.size()) >= bound_) return false;
+        if (node.queue < 0 || node.queue >= queues_) return false;
         for (const auto& existing : nodes_) if (existing.id == node.id) return false;
+        for (int dep : node.deps) {
+            if (dep == node.id || !find(dep)) return false;
+            std::vector<int> seen;
+            if (reaches(dep, node.id, seen)) return false;
+        }
         nodes_.push_back(std::move(node));
         ++inflight_;
         return true;
@@ -303,13 +324,8 @@ public:
     std::vector<int> ready() const {
         std::vector<int> ids;
         for (const auto& node : nodes_) {
-            if (node.done || node.cancelled) continue;
-            bool waiting = false;
-            for (int dep : node.deps) {
-                const GraphNode* other = find(dep);
-                if (!other || !other->done || other->cancelled) waiting = true;
-            }
-            if (!waiting) ids.push_back(node.id);
+            if (node.done || node.cancelled || blocked(node)) continue;
+            ids.push_back(node.id);
         }
         std::sort(ids.begin(), ids.end(), [&](int a, int b) {
             const GraphNode* left = find(a);
@@ -322,9 +338,10 @@ public:
 
     bool complete(int id) {
         GraphNode* node = find_mut(id);
-        if (!node || node->cancelled || node->done) return false;
+        if (!node || node->cancelled || node->done || blocked(*node)) return false;
         node->done = true;
         if (inflight_ > 0) --inflight_;
+        reclaim();
         return true;
     }
 
@@ -343,10 +360,11 @@ public:
                 for (int dep : other.deps) if (dep == current) pending.push_back(other.id);
             }
         }
+        reclaim();
         return count;
     }
 
-    // Moves one eligible ready node from a busier queue. Presentation does not move.
+    // Moves one ready eligible node from a busier queue. Presentation and blocked nodes stay put.
     bool steal(int from, int to) {
         if (from == to || from < 0 || to < 0 || from >= queues_ || to >= queues_) return false;
         int from_count = 0;
@@ -356,7 +374,9 @@ public:
             if (node.done || node.cancelled) continue;
             if (node.queue == from) ++from_count;
             if (node.queue == to) ++to_count;
-            if (node.queue == from && node.kind != WorkClass::Presentation && node.kind != WorkClass::Interactive && !candidate) candidate = &node;
+            if (node.queue == from && !candidate && !blocked(node) && node.kind != WorkClass::Presentation &&
+                node.kind != WorkClass::Interactive)
+                candidate = &node;
         }
         if (!candidate || from_count <= to_count) return false;
         candidate->queue = to;
@@ -364,6 +384,7 @@ public:
     }
 
     int inflight() const { return inflight_; }
+    int retained() const { return static_cast<int>(nodes_.size()); }
 
 private:
     const GraphNode* find(int id) const {
@@ -373,6 +394,44 @@ private:
     GraphNode* find_mut(int id) {
         for (auto& node : nodes_) if (node.id == id) return &node;
         return nullptr;
+    }
+    bool blocked(const GraphNode& node) const {
+        for (int dep : node.deps) {
+            const GraphNode* other = find(dep);
+            if (!other || !other->done || other->cancelled) return true;
+        }
+        return false;
+    }
+    bool reaches(int from, int target, std::vector<int>& seen) const {
+        if (from == target) return true;
+        if (std::find(seen.begin(), seen.end(), from) != seen.end()) return false;
+        seen.push_back(from);
+        const GraphNode* node = find(from);
+        if (!node) return false;
+        for (int dep : node->deps) {
+            if (reaches(dep, target, seen)) return true;
+        }
+        return false;
+    }
+    bool referenced(int id) const {
+        for (const auto& node : nodes_) {
+            for (int dep : node.deps) if (dep == id) return true;
+        }
+        return false;
+    }
+    void reclaim() {
+        bool changed = true;
+        while (changed) {
+            changed = false;
+            for (auto it = nodes_.begin(); it != nodes_.end();) {
+                if ((it->done || it->cancelled) && !referenced(it->id)) {
+                    it = nodes_.erase(it);
+                    changed = true;
+                } else {
+                    ++it;
+                }
+            }
+        }
     }
     int queues_ = 1;
     int bound_ = 1;

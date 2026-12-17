@@ -8,6 +8,7 @@
 #define NOMINMAX
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <array>
 #include <chrono>
 #include <cstring>
 #include <iostream>
@@ -59,6 +60,11 @@ int main(int argc, char** argv) {
         }
         if (lan) throw std::runtime_error("non-loopback requires authenticated encryption and stays disabled until that path is verified");
         const std::vector<uint8_t> token = parse_hex(token_hex);
+        std::array<uint8_t, 32> key{};
+        if (!opensli::token_key(token.data(), token.size(), key)) throw std::runtime_error("key derivation failed");
+        opensli::NonceStore nonces;
+        if (!opensli::NonceStore::open("worker-nonce.bin", nonces)) throw std::runtime_error("nonce store failed");
+        opensli::SeenNonces seen;
         Instance instance;
         auto adapters = enumerate(instance.i);
         if (adapters.empty()) throw std::runtime_error("no Vulkan device");
@@ -90,30 +96,31 @@ int main(int argc, char** argv) {
             SOCKET client = accept(listen_socket, nullptr, nullptr);
             if (client == INVALID_SOCKET) throw std::runtime_error("accept failed");
             arm_deadline(client);
-            const auto key = opensli::token_key(token.data(), token.size());
-            uint8_t header[24];
+            uint8_t header[opensli::kSealHeaderBytes];
             if (!read_exact(client, header, sizeof(header))) {
                 session.drop_connection();
                 closesocket(client);
                 continue;
             }
-            const uint32_t nbytes = header[20] | (header[21] << 8) | (header[22] << 16) | (header[23] << 24);
-            if (std::memcmp(header, opensli::kSealMagic, 8) != 0 || nbytes == 0 || nbytes > opensli::kMaxPayload) {
+            const opensli::SealHeader parsed = opensli::parse_seal_header(header, sizeof(header));
+            if (!parsed.ok || parsed.nbytes > opensli::kMaxPayload) {
                 session.drop_connection();
                 closesocket(client);
                 continue;
             }
-            std::vector<uint8_t> sealed(24u + nbytes + 16u);
-            std::memcpy(sealed.data(), header, 24);
-            if (!read_exact(client, sealed.data() + 24, nbytes + 16u)) {
+            std::vector<uint8_t> sealed(opensli::kSealHeaderBytes + parsed.nbytes + 16u);
+            std::memcpy(sealed.data(), header, opensli::kSealHeaderBytes);
+            if (!read_exact(client, sealed.data() + opensli::kSealHeaderBytes, parsed.nbytes + 16u)) {
                 session.drop_connection();
                 closesocket(client);
                 continue;
             }
             std::vector<uint8_t> plain;
-            uint64_t counter = 0;
+            uint32_t request_salt = 0;
+            uint64_t request_counter = 0;
             opensli::DecodedRequest request;
-            if (!opensli::open_buffer(key.data(), key.size(), sealed.data(), sealed.size(), 0, counter, plain)) {
+            if (!opensli::open_buffer(key.data(), key.size(), sealed.data(), sealed.size(), 0, request_salt, request_counter, plain) ||
+                !seen.accept(request_salt, request_counter)) {
                 request.status = opensli::WorkerStatus::Auth;
             } else {
                 request = opensli::decode_request(plain.data(), plain.size(), token.data(), token.size());
@@ -141,7 +148,19 @@ int main(int argc, char** argv) {
                 }
             }
             auto reply = opensli::encode_response(status, payload.empty() ? nullptr : payload.data(), static_cast<uint32_t>(payload.size()));
-            auto sealed_reply = opensli::seal_buffer(key.data(), key.size(), reply.data(), reply.size(), counter, 1);
+            uint32_t reply_salt = 0;
+            uint64_t reply_counter = 0;
+            if (!nonces.issue(reply_salt, reply_counter)) {
+                session.drop_connection();
+                closesocket(client);
+                continue;
+            }
+            auto sealed_reply = opensli::seal_buffer(key.data(), key.size(), reply.data(), reply.size(), reply_salt, reply_counter, 1);
+            if (sealed_reply.empty()) {
+                session.drop_connection();
+                closesocket(client);
+                continue;
+            }
             size_t sent = 0;
             while (sent < sealed_reply.size()) {
                 const int n = send(client, reinterpret_cast<const char*>(sealed_reply.data() + sent), static_cast<int>(sealed_reply.size() - sent), 0);

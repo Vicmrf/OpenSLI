@@ -170,7 +170,8 @@ int main() {
             !link_ok || stock.replaced || false_loss || live.failed || ids.empty()) {
             ++failures;
         }
-        if (!ids.empty() && !stock.pci.empty()) {
+        if (ids.empty() || stock.pci != ids.front().pci) ++failures;
+        else {
             const opensli::LinkPhaseReport phases = opensli::measure_link_phases(stock.pci, [&](std::atomic<bool>& run, std::atomic<bool>& ready) {
                 opensli::keep_adapter_busy(ids.front(), run, ready);
             });
@@ -184,7 +185,26 @@ int main() {
                        reading.gen_current.value <= reading.gen_max.value &&
                        reading.width_current.value <= reading.width_max.value;
             };
-            if (!phases.error.empty() || !phase_ok(phases.idle) || !phase_ok(phases.during) || !phase_ok(phases.after)) ++failures;
+            bool queries = phases.load_checks.size() >= 2;
+            for (const auto& sample : phases.load_checks) {
+                queries = queries && sample.error.empty() && !sample.timestamp.empty() && sample.utilization.known &&
+                          sample.gen_current.known && sample.width_current.known &&
+                          sample.gen_current.evidence == opensli::Evidence::Detected &&
+                          sample.gen_current.value >= 1 && sample.width_current.value >= 1 &&
+                          sample.gen_max.known && sample.width_max.known &&
+                          sample.gen_current.value <= sample.gen_max.value &&
+                          sample.width_current.value <= sample.width_max.value;
+            }
+            if (!phases.error.empty() || !phase_ok(phases.idle) || !phase_ok(phases.during) || !phase_ok(phases.after) || !queries) ++failures;
+            const opensli::OverlapReport overlap = opensli::measure_concurrent_copies(0);
+            std::cout << opensli::format_overlap(overlap);
+            const opensli::ClockReport clock = opensli::measure_clock(0);
+            std::cout << opensli::format_clock(clock);
+            if (!overlap.error.empty() || !overlap.integrity || overlap.peer || !overlap.same_adapter ||
+                overlap.evidence != opensli::Evidence::HardwareTested) ++failures;
+            if (!clock.error.empty() || !(clock.period_ns > 0)) ++failures;
+            if (clock.supported && (clock.device_delta_ns < 0 || clock.host_delta_ns < 0)) ++failures;
+            if (!clock.supported && clock.note.empty()) ++failures;
         }
         const opensli::LadderReport ladder = opensli::measure_staged_ladder(0, 0);
         std::cout << opensli::format_ladder(ladder);

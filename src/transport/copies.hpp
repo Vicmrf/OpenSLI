@@ -127,17 +127,23 @@ public:
     // readback is validation time and is not included in transfer_ms.
     SplitSample split(VkDeviceSize bytes, U sequence) {
         const VkBufferCopy region{0, 0, bytes};
-        auto cmd = source.begin();
-        vkCmdFillBuffer(cmd, source.local.b, 0, bytes, kTransportPattern ^ sequence);
-        barrier(cmd, false);
-        vkCmdCopyBuffer(cmd, source.local.b, shared ? imported.source() : source.stage.b, 1, &region);
-        barrier(cmd, true);
-        const auto origin = Clock::now();
+        auto prepare = source.begin();
+        vkCmdFillBuffer(prepare, source.local.b, 0, bytes, kTransportPattern ^ sequence);
+        barrier(prepare, false);
+        vkCmdCopyBuffer(prepare, source.local.b, shared ? imported.source() : source.stage.b, 1, &region);
+        barrier(prepare, true);
         source.submit();
         source.wait();
+        if (bytes < capacity) {
+            auto clear = destination.begin();
+            vkCmdFillBuffer(clear, destination.local.b, bytes, capacity - bytes, 0);
+            barrier(clear, false);
+            destination.submit();
+            destination.wait();
+        }
+        const auto origin = Clock::now();
         if (!shared) memcpy(destination.upload.ptr, source.stage.ptr, static_cast<size_t>(bytes));
         auto payload = destination.begin();
-        if (bytes < capacity) vkCmdFillBuffer(payload, destination.local.b, bytes, capacity - bytes, 0);
         vkCmdCopyBuffer(payload, shared ? imported.destination() : destination.upload.b, destination.local.b, 1, &region);
         barrier(payload, false);
         destination.submit();
@@ -221,6 +227,11 @@ public:
         once(samples, 2);
         return {true, int(samples), transfer.med(), transfer.tail(), transfer.percentile(.99),
                 end.med(), end.tail(), end.percentile(.99)};
+    }
+    // One measured copy. Pattern fill and tail clear stay outside transfer_ms.
+    SplitSample once(VkDeviceSize bytes, U sequence) {
+        if (!bytes || bytes > capacity || bytes % 4) throw invalid_argument("invalid transport sample size or count");
+        return slots[0]->split(bytes, sequence);
     }
 };
 

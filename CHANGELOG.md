@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep AES-GCM nonces unique across retries and restarts, and fail closed when key derivation fails. Scale only GPU execution in placement. Refuse blocked, cyclic, or out-of-range graph work.
+- Stress the requested adapter during `--link`, and cross-check PCIe generation, width, and utilization with `nvidia-smi --query-gpu` under load. Leave pattern fill and tail clearing outside transfer-only timing.
 - Register the runtime CLI tests only on Windows, where `opensli-runtime` is built.
 - Add a simulated placement, residency, profile, and async-graph layer. Presentation stays local, memory domains are not pooled, and a missing second GPU stays pending.
 - Exit 0 from `opensli-runtime --link` after a successful read. Select the staged-ladder adapters explicitly, and match each NVIDIA GPU by PCI address and UUID instead of taking the first device.
