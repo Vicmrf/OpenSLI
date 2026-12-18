@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep deadline probes off the native present path, preserve measured transfer and present costs, and let a paused probe window finish its 20 samples. Correct NV12 to one BT.601 full-range matrix and report PSNR.
+- Detect changed tiles, merge adjacent rectangles, and fall back to a full frame on resize, a camera cut, a dropped frame, or a payload that is not cheaper. Reject stale engine ids and changed deadlines after the 32-entry history. Bind each service admission to the cost captured at admission.
+- Compare PCI addresses and UUIDs after canonicalization. The 5090 plus 5080 commissioning suite stays closed until the AOOSTAR AG03 and a verified route are actually read. The 20:45 half-resolution total was 2.7989 ms, slower than RGBA8 at 2.70295 ms.
 - Require service admission before any work callback, and check cancellation, presentation, and the budget first. A duplicate, completed, or expired engine submission does not execute or fall back again.
 - Reject a malformed PCI address or an all-zero UUID during commissioning. After eight estimate rejections, collect at most twenty non-presenting probes and replace the timing window only when that probe set is full. The deadline statistic and the 5% advantage gate stay the same.
 - Compare RGBA8 with RGB10A2, NV12, a half-resolution surface, and a dirty region on one adapter. Report packed bytes, conversion time, reconstruction error, and transfer time. A compact secondary present stays simulated until a second GPU is attached.

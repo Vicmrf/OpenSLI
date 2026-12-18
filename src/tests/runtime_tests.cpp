@@ -19,6 +19,7 @@
 #include "../transport/identity.hpp"
 #include "../transport/summary.hpp"
 #include "../transport/bandwidth.hpp"
+#include "../transport/dirty.hpp"
 #include "../transport/commission.hpp"
 #include "../runtime/compact.hpp"
 #include "../service/process.hpp"
@@ -368,14 +369,80 @@ void test_service_and_passes() {
            "a failed frame is not failed again");
 
     Scheduler slow(2, 1.0);
-    for (int i = 0; i < 20; ++i) slow.observe(30, 0, 0);
-    expect(slow.estimate() == 31 && !slow.probe_open() && !slow.observe_probe(1, 0, 0), "probes stay closed before sustained rejection");
+    for (int i = 0; i < 20; ++i) slow.observe(1, 30, 0);
+    expect(slow.estimate() == 32 && slow.path_p95(0) == 1 && slow.path_p95(2) == 0 && !slow.probe_open() && !slow.observe_probe(1),
+           "probes stay closed before sustained rejection");
     for (int i = 0; i < 8; ++i) expect(!slow.admit(Frame{i + 1, 10, 0}, 0), "an over-budget frame stays rejected");
-    expect(slow.probe_open() && slow.estimate() == 31, "eight rejections open a non-presenting probe");
-    for (int i = 0; i < 20; ++i) expect(slow.observe_probe(1, 0, 0), "a probe sample is recorded");
-    expect(slow.recovery_replaced() && !slow.probe_open() && slow.estimate() == 2, "probes replace the window with the same statistic");
-    expect(slow.admit(Frame{100, 10, 0}, 0) && !slow.admit(Frame{101, 1, 0}, 0) && !slow.observe_probe(1, 0, 0),
+    expect(slow.probe_open() && slow.estimate() == 32, "eight rejections open a non-presenting probe");
+    for (int i = 0; i < 20; ++i) expect(slow.observe_probe(1), "a probe sample is recorded off the present path");
+    expect(slow.recovery_replaced() && !slow.probe_open() && slow.estimate() == 3 && slow.path_p95(0) == 1 && slow.path_p95(2) == 0,
+           "probes replace processing and keep the measured transfer and present costs");
+    expect(slow.admit(Frame{100, 10, 0}, 0) && !slow.admit(Frame{101, 1, 0}, 0) && !slow.observe_probe(1),
            "the deadline test is unchanged after recovery");
+
+    Scheduler gap(2, 1.0);
+    for (int i = 0; i < 20; ++i) gap.observe(2, 40, 1);
+    for (int i = 0; i < 8; ++i) expect(!gap.admit(Frame{i + 1, 10, 0}, 0), "the interrupted window starts with rejection");
+    for (int i = 0; i < 10; ++i) expect(gap.observe_probe(1), "a partial probe window is stored");
+    expect(gap.recovery_probes() == 10 && gap.estimate() == 44 && gap.admit(Frame{100, 1000, 0}, 0), "an admitted frame pauses the probe");
+    expect(!gap.probe_open() && gap.recovery_probes() == 10 && gap.path_p95(0) == 2 && gap.path_p95(2) == 1, "a pause keeps the partial window");
+    for (int i = 0; i < 8; ++i) expect(!gap.admit(Frame{200 + i, 10, 0}, 0), "rejection resumes the same window");
+    expect(gap.probe_open(), "the paused window opens again");
+    for (int i = 0; i < 10; ++i) expect(gap.observe_probe(1), "the interrupted window can reach 20 samples");
+    expect(gap.recovery_replaced() && gap.estimate() == 5 && gap.path_p95(0) == 2 && gap.path_p95(2) == 1,
+           "a resumed window replaces processing only");
+
+    Scheduler recover(2, 1.0);
+    for (int i = 0; i < 20; ++i) recover.observe(2, 40, 1);
+    int admitted_frames = 0;
+    int probe_samples = 0;
+    for (int frame = 0; frame < 300; ++frame) {
+        const Frame ticket{frame, 10, recover.epoch()};
+        if (recover.admit(ticket, 0)) {
+            expect(recover.complete(ticket, 1), "a recovered frame completes");
+            recover.observe(2, 1, 1);
+            ++admitted_frames;
+        } else if (recover.probe_open() && recover.observe_probe(1)) {
+            ++probe_samples;
+        }
+    }
+    expect(admitted_frames == 273 && probe_samples == 20 && recover.recovery_replaced() && recover.estimate() == 5 &&
+               recover.path_p95(0) == 2 && recover.path_p95(2) == 1,
+           "300 frames recover without putting probes on the present path");
+
+    Scheduler clock(2, 0);
+    for (int i = 0; i < 20; ++i) clock.observe(1, 0, 0);
+    PassList flood;
+    Pass flood_pass = job;
+    flood_pass.local_p95_ms = 106;
+    flood_pass.deadline_ms = 10000;
+    flood_pass.uses = {{1, true}};
+    int flood_ran = 0;
+    for (int i = 0; i < 10000; ++i) {
+        flood_pass.id = i;
+        flood_pass.epoch = 0;
+        EngineAttempt attempt = attempt_engine_pass(flood, flood_pass, clock, 0, false);
+        if (!attempt.admitted || attempt.stop != EngineStop::None) break;
+        if (!complete_engine_pass(flood, Frame{i, 10000, 0}, clock, 1, attempt)) break;
+        ++flood_ran;
+    }
+    expect(flood_ran == 10000 && flood.executions() == 10000, "ten thousand frames execute once");
+    flood_pass.id = 0;
+    EngineAttempt stale = attempt_engine_pass(flood, flood_pass, clock, 0, false);
+    expect(!stale.admitted && !stale.fell_back && stale.stop == EngineStop::Stale && flood.executions() == 10000,
+           "a stale id is rejected after the 32-entry history");
+    flood_pass.id = 9999;
+    flood_pass.deadline_ms = 5000;
+    EngineAttempt changed_deadline = attempt_engine_pass(flood, flood_pass, clock, 0, false);
+    expect(!changed_deadline.admitted && !changed_deadline.fell_back && changed_deadline.stop == EngineStop::Duplicate &&
+               flood.executions() == 10000,
+           "a changed deadline is not a new frame");
+    flood.reset_epoch(clock);
+    flood_pass.id = 0;
+    flood_pass.epoch = 1;
+    flood_pass.deadline_ms = 10000;
+    EngineAttempt new_epoch = attempt_engine_pass(flood, flood_pass, clock, 0, false);
+    expect(new_epoch.admitted && new_epoch.stop == EngineStop::None && flood.executions() == 10001, "an epoch change accepts a fresh id");
 
     Scheduler order(2, 0);
     for (int i = 0; i < 20; ++i) order.observe(100, 0, 0);
@@ -473,8 +540,32 @@ void test_service_and_passes() {
     drained.begin_frame(Budget{0, 0});
     int drained_calls = 0;
     const ServiceJob cleared = drained.execute(held_job, 3, nullptr, [&](int) { ++drained_calls; });
-    expect(cleared.admitted && cleared.over_budget && !cleared.completed && cleared.finished == 0 && drained_calls == 0,
-           "a cleared budget runs no callback");
+    expect(!cleared.admitted && !cleared.completed && cleared.finished == 0 && drained_calls == 0,
+           "a new frame drops the stale admission");
+    ServiceQueue locked(Budget{100, 1000});
+    expect(locked.push(Task{JobClass::Inference, 1, 4, 70}) == AdmitCode::Ok, "queue an immutable admission");
+    Task original;
+    expect(locked.next(original) == AdmitCode::Ok, "admit the immutable task");
+    Task changed = original;
+    changed.bytes = 8;
+    int changed_calls = 0;
+    const ServiceJob rejected_cost = locked.execute(changed, 1, nullptr, [&](int) { ++changed_calls; });
+    expect(!rejected_cost.admitted && changed_calls == 0 && locked.pending_admissions() == 1, "a changed cost is not the admitted task");
+    const ServiceJob kept_job = locked.execute(original, 1, nullptr, [&](int) { ++changed_calls; });
+    expect(kept_job.admitted && kept_job.completed && changed_calls == 1 && locked.pending_admissions() == 0, "the admitted requirements still run");
+    ServiceQueue capped(Budget{1000, 100000});
+    for (int i = 0; i < ServiceQueue::kCapacity; ++i) {
+        expect(capped.push(Task{JobClass::Inference, 1, 1, i}) == AdmitCode::Ok, "fill the admission list");
+    }
+    for (int i = 0; i < ServiceQueue::kCapacity; ++i) {
+        Task stored;
+        expect(capped.next(stored) == AdmitCode::Ok, "store each admission");
+    }
+    expect(capped.pending_admissions() == ServiceQueue::kCapacity, "admissions stay within the queue capacity");
+    expect(capped.push(Task{JobClass::Inference, 1, 1, 80}) == AdmitCode::Ok, "queue one more task");
+    Task extra;
+    expect(capped.next(extra) == AdmitCode::Full && capped.pending_admissions() == ServiceQueue::kCapacity,
+           "admission storage does not grow without a bound");
     int unadmitted_calls = 0;
     const ServiceJob skipped_job = drained.execute(Task{JobClass::Inference, 1, 1, 92}, 1, nullptr, [&](int) { ++unadmitted_calls; });
     expect(!skipped_job.admitted && !skipped_job.completed && unadmitted_calls == 0, "execution requires admission");
@@ -1446,7 +1537,7 @@ void test_identity_and_percentiles() {
            "a worker exception is reported");
     ListedAdapter amd{0, 0x1002, "0000:03:00.0", "amd-uuid", "AMD"};
     ListedAdapter intel{0, 0x8086, "0000:00:02.0", "intel-uuid", "Intel"};
-    ListedAdapter nvidia{0, 0x10DE, "0000:01:00.0", "nvidia-uuid", "NVIDIA"};
+    ListedAdapter nvidia{0, 0x10DE, "0000:01:00.0", "ABCDEFAB-CDEF-ABCD-EFAB-CDEFABCDEFAB", "NVIDIA"};
     auto order = [](std::vector<ListedAdapter> rows) {
         for (int i = 0; i < static_cast<int>(rows.size()); ++i) rows[static_cast<size_t>(i)].index = i;
         return rows;
@@ -1456,9 +1547,11 @@ void test_identity_and_percentiles() {
     const auto nvidia_first = order({nvidia, amd, intel});
     const auto swapped = order({nvidia, intel, amd});
     auto check = [&](const std::vector<ListedAdapter>& rows, const char* label) {
-        const int at = find_adapter(rows, "0000:01:00.0", "nvidia-uuid");
+        const int at = find_adapter(rows, "0000:1:00.0", "abcdefabcdefabcdefabcdefabcdefab");
         const ListedAdapter* found = at < 0 ? nullptr : adapter_at(rows, at);
-        expect(found && found->vendor == 0x10DE && found->pci == "0000:01:00.0" && found->uuid == "nvidia-uuid" && found->index == at, label);
+        expect(found && found->vendor == 0x10DE && found->pci == "0000:01:00.0" &&
+                   found->uuid == "ABCDEFAB-CDEF-ABCD-EFAB-CDEFABCDEFAB" && found->index == at,
+               label);
     };
     check(amd_first, "AMD-first keeps the NVIDIA identity");
     check(intel_first, "Intel-first keeps the NVIDIA identity");
@@ -1469,7 +1562,8 @@ void test_identity_and_percentiles() {
     expect(adapter_at(nvidia_first, 0)->vendor == 0x10DE, "NVIDIA-first index follows that list");
     expect(adapter_at(amd_first, 2)->vendor == 0x10DE && adapter_at(nvidia_first, 2)->vendor == 0x8086,
            "the same index is a different adapter after a reorder");
-    expect(find_adapter(amd_first, "0000:01:00.0", "wrong") < 0, "a UUID mismatch is not a match");
+    expect(find_adapter(amd_first, "0000:01:00.0", "00000000000000000000000000000001") < 0, "a UUID mismatch is not a match");
+    expect(find_adapter(amd_first, "0000:01:00.0", "00000000000000000000000000000000") < 0, "a zero UUID does not match");
     expect(adapter_at(amd_first, 9) == nullptr, "an index outside the list is absent");
 
     CommissionAdapter only{"NVIDIA GeForce RTX 5090", "0000:01:00.0", "00000000000000000000000000005090", 0x10DE};
@@ -1503,7 +1597,21 @@ void test_identity_and_percentiles() {
     const std::vector<BandwidthRow> packed = compare_bandwidth(gradient, 32, 32);
     expect(packed.size() == 5 && packed[0].name == "rgba8" && packed[0].exact && packed[0].packed_bytes == 32ull * 32 * 4, "RGBA8 keeps its bytes");
     expect(packed[1].name == "rgb10a2" && packed[1].packed_bytes == packed[0].packed_bytes && packed[1].exact, "RGB10A2 stays four bytes");
-    expect(packed[2].name == "nv12" && packed[2].packed_bytes * 8 == packed[0].source_bytes * 3 && packed[2].mse > 0, "NV12 moves fewer bytes");
+    expect(packed[2].name == "nv12" && packed[2].packed_bytes * 8 == packed[0].source_bytes * 3 && packed[2].mse > 0 && packed[2].psnr_db > 0,
+           "NV12 moves fewer bytes");
+    auto solid = [](uint32_t pixel) { return std::vector<uint32_t>(16, pixel); };
+    const Nv12Image black = convert_nv12(solid(0xff000000u), 4, 4);
+    const Nv12Image white = convert_nv12(solid(0xffffffffu), 4, 4);
+    const Nv12Image gray = convert_nv12(solid(0xff808080u), 4, 4);
+    const Nv12Image red = convert_nv12(solid(0xff0000ffu), 4, 4);
+    const Nv12Image green = convert_nv12(solid(0xff00ff00u), 4, 4);
+    const Nv12Image blue = convert_nv12(solid(0xffff0000u), 4, 4);
+    expect(black.mse == 0 && white.mse == 0 && gray.mse == 0 && black.psnr_db > 80 && white.conversion_ms >= 0 && gray.conversion_ms >= 0,
+           "BT.601 full range keeps black, white, and gray");
+    expect(red.mse < 2 && green.mse < 2 && blue.mse < 2 && red.psnr_db > 40 && green.psnr_db > 40 && blue.psnr_db > 40 &&
+               red.packed_bytes * 8 == 16ull * 4 * 3,
+           "BT.601 primaries reconstruct with the same matrix");
+    expect(packed[2].conversion_ms >= 0 && std::isfinite(packed[2].psnr_db), "NV12 reports conversion latency and PSNR");
     expect(packed[3].name == "half-rgba8" && packed[3].packed_bytes * 4 == packed[0].source_bytes && packed[3].mse > 0, "half resolution moves a quarter");
     expect(packed[4].name == "dirty-rgba8" && packed[4].exact && packed[4].packed_bytes < packed[0].source_bytes, "a dirty rectangle is exact");
     const CompactBenchmark compact = simulate_compact(4, 4096, 0.5, 2, true, false);
@@ -1513,6 +1621,63 @@ void test_identity_and_percentiles() {
     const CompactBenchmark attached = simulate_compact(1, 128, 0.25, 1, true, true);
     expect(attached.secondary_simulated && !attached.hardware_present && attached.secondary_presents == 1,
            "an attached record is still not a measured present");
+    std::vector<uint32_t> base(64 * 64, 0xff101010u);
+    std::vector<uint32_t> changed = base;
+    for (uint32_t y = 0; y < 8; ++y) {
+        for (uint32_t x = 0; x < 16; ++x) changed[y * 64 + x] = 0xfff0f0f0u;
+    }
+    const std::vector<DirtyMetrics> tiles = benchmark_dirty_tiles(base, changed, 64, 64);
+    expect(tiles.size() == 4 && tiles[0].tile == 8 && tiles[1].tile == 16 && tiles[2].tile == 32 && tiles[3].tile == 64, "four tile sizes are benchmarked");
+    expect(tiles[0].valid && !tiles[0].full_frame && tiles[0].rects == 1 && tiles[0].regions[0].width == 16 && tiles[0].regions[0].height == 8 &&
+               tiles[0].packed_bytes < tiles[0].full_bytes && tiles[0].detect_ms >= 0 && tiles[0].pack_ms >= 0 && tiles[0].transfer_ms >= 0 &&
+               tiles[0].reconstruct_ms >= 0 && tiles[0].validate_ms >= 0,
+           "adjacent 8x8 tiles merge and stay cheaper than a full frame");
+    expect(tiles[1].valid && tiles[1].rects == 1 && tiles[1].regions[0].width == 16 && tiles[1].regions[0].height == 16, "a 16x16 tile covers the change");
+    expect(tiles[3].valid && tiles[3].full_frame && tiles[3].packed_bytes == tiles[3].full_bytes, "a full-tile change falls back to the whole frame");
+    DirtyTransport history(8);
+    expect(history.publish(base, 64, 64).full_frame, "the first frame has no destination history");
+    const DirtyMetrics partial = history.publish(changed, 64, 64);
+    expect(partial.valid && history.destination() == changed, "destination history keeps the reconstructed frame");
+    std::vector<uint32_t> corner = changed;
+    corner[63 * 64 + 63] = 0xff0000ffu;
+    const DirtyMetrics second = history.publish(corner, 64, 64);
+    expect(second.valid && second.rects == 1 && !second.full_frame && history.destination() == corner, "later tiles stay on the same history");
+    history.note_dropped();
+    const DirtyMetrics dropped = history.publish(corner, 64, 64);
+    expect(dropped.full_frame && dropped.fallback.find("dropped") != std::string::npos, "a dropped frame invalidates history");
+    DirtyTransport sized(8);
+    sized.publish(base, 64, 64);
+    const DirtyMetrics resized = sized.publish(std::vector<uint32_t>(32 * 32, 1u), 32, 32);
+    expect(resized.full_frame && resized.fallback.find("resize") != std::string::npos, "a resize invalidates history");
+    DirtyTransport cut(8);
+    cut.publish(base, 64, 64);
+    cut.note_cut();
+    const DirtyMetrics cut_frame = cut.publish(changed, 64, 64);
+    expect(cut_frame.full_frame && cut_frame.fallback.find("camera") != std::string::npos, "a camera cut sends the whole frame");
+    CommissionAdapter dashed{"NVIDIA GeForce RTX 5080", "0000:65:00.0", "00000000-0000-0000-0000-000000005080", 0x10DE};
+    const CommissionDecision dashed_pair = commission_pair({only, dashed});
+    expect(dashed_pair.ready && dashed_pair.distinct, "UUID punctuation does not change the pair");
+    CommissionAdapter same_form{"NVIDIA GeForce RTX 5080", "0000:1:00.0", "00000000-0000-0000-0000-000000005090", 0x10DE};
+    const CommissionDecision same_form_pair = commission_pair({only, same_form});
+    expect(same_form_pair.rejected && !same_form_pair.ready, "normalized PCI and UUID still reject one adapter");
+    const CommissionSuite planned = commission_physical({only, secondary});
+    expect(planned.pair.ready && !planned.physical_ready && planned.checks.size() >= 6, "records alone do not commission the dock");
+    bool peer_closed = false;
+    bool dock_closed = false;
+    for (const auto& gate : planned.checks) {
+        if (gate.name == "peer") peer_closed = gate.closed && !gate.hardware;
+        if (gate.name == "ag03") dock_closed = gate.closed && gate.detail.find("not detected") != std::string::npos;
+    }
+    expect(peer_closed && dock_closed, "peer DMA and the AOOSTAR AG03 stay closed");
+    CommissionEvidence evidence;
+    evidence.dock_present = true;
+    evidence.gpu_on_dock = true;
+    evidence.route_verified = true;
+    evidence.distinct_devices_measured = true;
+    expect(commission_physical({only, secondary}, evidence).physical_ready, "every required flag opens the physical suite");
+    evidence.gpu_on_dock = false;
+    expect(!commission_physical({only, secondary}, evidence).physical_ready, "a dock without the GPU stays closed");
+    expect(!commission_physical({only}).physical_ready && commission_physical({only}).pair.pending, "one live adapter stays pending");
 }
 
 int main() {

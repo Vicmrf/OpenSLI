@@ -28,6 +28,7 @@ struct Pass {
 };
 
 enum class PassFinish { Absent, OnTime, Late };
+enum class EngineStop { None, Duplicate, Completed, Expired, Stale };
 
 // In-flight render passes. Admission requires a hazard-free resource set and a
 // passing presentation-scheduler decision. Measured timing lives in Scheduler.
@@ -109,6 +110,23 @@ public:
         failed_.clear();
         attempted_.clear();
         completed_.clear();
+        high_id_ = -1;
+        high_deadline_ = 0;
+    }
+
+    // Ids at or below the newest attempt stay rejected after the 32-entry record is gone.
+    // The same id with a different deadline is a duplicate, not a new frame.
+    EngineStop replay_stop(const Frame& frame) const {
+        if (high_id_ < 0 || frame.id > high_id_) return EngineStop::None;
+        if (frame.id == high_id_ && frame.deadline_ms != high_deadline_) return EngineStop::Duplicate;
+        return EngineStop::Stale;
+    }
+
+    void remember_identity(const Frame& frame) {
+        if (frame.id >= high_id_) {
+            high_id_ = frame.id;
+            high_deadline_ = frame.deadline_ms;
+        }
     }
 
 private:
@@ -148,13 +166,13 @@ private:
 
     static constexpr int kFailedHistory = 32;
     int executions_ = 0;
+    int high_id_ = -1;
+    double high_deadline_ = 0;
     std::vector<Inflight> inflight_;
     std::vector<Frame> failed_;
     std::vector<Frame> attempted_;
     std::vector<Frame> completed_;
 };
-
-enum class EngineStop { None, Duplicate, Completed, Expired };
 
 struct EngineAttempt {
     int id = -1;
@@ -190,7 +208,13 @@ inline EngineAttempt attempt_engine_pass(PassList& passes, const Pass& pass, Sch
         attempt.stop = EngineStop::Duplicate;
         return attempt;
     }
+    const EngineStop replay = passes.replay_stop(frame);
+    if (replay != EngineStop::None) {
+        attempt.stop = replay;
+        return attempt;
+    }
     passes.mark_attempt(frame);
+    passes.remember_identity(frame);
     if (!passes.admit(pass, scheduler, now_ms)) {
         attempt.fell_back = pass.local_fallback && !passes.was_failed(frame);
         return attempt;

@@ -692,6 +692,71 @@ BandwidthStudy measure_bandwidth(const ListedAdapter& adapter_id) {
     return study;
 }
 
+DirtyStudy measure_dirty_tiles(const ListedAdapter& adapter_id) {
+    DirtyStudy study;
+    try {
+        constexpr uint32_t kWidth = 128;
+        constexpr uint32_t kHeight = 128;
+        std::vector<uint32_t> base(static_cast<size_t>(kWidth) * kHeight, 0xff204060u);
+        std::vector<uint32_t> next = base;
+        for (uint32_t y = 0; y < 8; ++y) {
+            for (uint32_t x = 0; x < 8; ++x) next[static_cast<size_t>(y) * kWidth + x] ^= 0x00ff00ffu;
+        }
+        study.rows = benchmark_dirty_tiles(base, next, kWidth, kHeight);
+        Instance instance;
+        auto adapters = enumerate(instance.i);
+        const Adapter* selected = select_adapter(adapters, adapter_id, study.error);
+        if (!selected) return study;
+        const Pixels code = load_shader();
+        Device source(*selected, kWidth, kHeight, 1);
+        Device destination(*selected, kWidth, kHeight, 1);
+        source.init(code);
+        destination.init(code);
+        study.same_adapter = true;
+        CopyProbe probe(destination, source, false, 1);
+        for (auto& row : study.rows) {
+            if (!row.valid || !row.packed_bytes || row.packed_bytes % 4 || row.packed_bytes > source.bytes) {
+                if (study.error.empty()) study.error = "a dirty payload does not fit the timed copy";
+                continue;
+            }
+            const PhaseTiming timing = probe.run_phases(row.packed_bytes, 4);
+            if (!timing.ok || !(timing.transfer_p50 > 0)) {
+                if (study.error.empty()) study.error = "dirty transfer did not time";
+                continue;
+            }
+            row.device_timed = true;
+            row.device_transfer_ms = timing.transfer_p50;
+        }
+    } catch (const std::exception& ex) {
+        study.error = ex.what();
+    }
+    return study;
+}
+
+std::string format_dirty(const DirtyStudy& study) {
+    std::ostringstream out;
+    if (!study.error.empty()) out << "dirty_error " << study.error << "\n";
+    out << "dirty_tiles experimental yes same_adapter " << (study.same_adapter ? "yes" : "no")
+        << " history is not a second GPU\n";
+    for (const auto& row : study.rows) {
+        out << "dirty_row tile " << row.tile
+            << " packed_bytes " << row.packed_bytes
+            << " full_bytes " << row.full_bytes
+            << " rects " << row.rects
+            << " detect_ms " << row.detect_ms
+            << " pack_ms " << row.pack_ms
+            << " transfer_ms " << row.transfer_ms
+            << " reconstruct_ms " << row.reconstruct_ms
+            << " validate_ms " << row.validate_ms
+            << " device_transfer_ms " << row.device_transfer_ms
+            << " full_frame " << (row.full_frame ? "yes" : "no")
+            << " valid " << (row.valid ? "yes" : "no")
+            << " device_timed " << (row.device_timed ? "yes" : "no")
+            << " " << row.fallback << "\n";
+    }
+    return out.str();
+}
+
 std::string format_bandwidth(const BandwidthStudy& study) {
     std::ostringstream out;
     if (!study.error.empty()) out << "bandwidth_error " << study.error << "\n";
@@ -705,6 +770,7 @@ std::string format_bandwidth(const BandwidthStudy& study) {
             << " transfer_p50_ms " << row.transfer_p50_ms
             << " total_ms " << row.total_ms
             << " mse " << row.mse
+            << " psnr_db " << row.psnr_db
             << " exact " << (row.exact ? "yes" : "no")
             << " simulated " << (row.simulated ? "yes" : "no") << "\n";
     }
@@ -1068,14 +1134,8 @@ MovingScene measure_moving_scene(uint32_t width, uint32_t height, int frames, in
         const bool admitted = scheduler.admit(ticket, 0);
         if (!admitted) {
             if (capacity_blocks) ++scene.budget_trace.rejected_capacity;
-            else if (estimate_blocks) ++scene.budget_trace.rejected_estimate;
+            else             if (estimate_blocks) ++scene.budget_trace.rejected_estimate;
             else ++scene.budget_trace.rejected_other;
-            if (estimate_blocks && scheduler.probe_open()) {
-                const auto probe_start = Clock::now();
-                sharpen(image, i);
-                const double probe_ms = elapsed_ms(probe_start, Clock::now());
-                if (scheduler.observe_probe(0, probe_ms, 0)) ++scene.budget_trace.recovery_probes;
-            }
         }
         Pixels posted;
         if (admitted) posted = sharpen(image, i);

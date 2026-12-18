@@ -78,7 +78,9 @@ public:
             return false;
         }
         rejection_streak_ = 0;
-        if (probe_open_ && probe_samples_.size() < 20) close_partial_probe();
+        // A presentable frame pauses collection. Samples already taken stay, so a later
+        // rejection streak can finish the same 20-probe window.
+        if (probe_open_) probe_open_ = false;
         pending_.push_back(frame);
         last_id_ = frame.id;
         return true;
@@ -111,39 +113,56 @@ public:
     bool recovery_replaced() const { return recovery_replaced_; }
     int recovery_probes() const { return recovery_probes_; }
 
-    // A non-presenting sample. The rank and margin used by admit() do not change.
-    // Twenty accepted probes replace the admission window with that same statistic.
-    bool observe_probe(double transfer, double processing, double composition) {
-        if (!probe_open_ || recovery_probes_ >= kProbeCap) return false;
-        const double parts[3] = {transfer, processing, composition};
-        for (double value : parts) {
-            if (!std::isfinite(value) || value < 0) throw std::invalid_argument("invalid timing");
-        }
-        probe_samples_.push_back(transfer + processing + composition);
-        for (int i = 0; i < 3; ++i) probe_paths_[i].push_back(parts[i]);
-        ++recovery_probes_;
-        if (static_cast<int>(probe_samples_.size()) == kProbeCap) {
-            samples_ = probe_samples_;
-            for (int i = 0; i < 3; ++i) paths_[i] = probe_paths_[i];
-            probe_samples_.clear();
-            for (int i = 0; i < 3; ++i) probe_paths_[i].clear();
-            probe_open_ = false;
-            recovery_replaced_ = true;
-        }
+    // A processing-only sample. Call it after native presentation has returned.
+    // Transfer and composition stay the measured path costs. Twenty probes replace
+    // the processing window and rebuild the full-cycle samples from those preserved costs.
+    bool observe_probe(double processing) {
+        if (!probe_open_ || probe_samples_.size() >= static_cast<size_t>(kProbeCap)) return false;
+        if (!std::isfinite(processing) || processing < 0) throw std::invalid_argument("invalid timing");
+        probe_samples_.push_back(processing);
+        recovery_probes_ = static_cast<int>(probe_samples_.size());
+        if (static_cast<int>(probe_samples_.size()) == kProbeCap) commit_probe_window();
         return true;
     }
 
 private:
     void note_estimate_rejection() {
         ++rejection_streak_;
-        if (rejection_streak_ >= kRejectionStreak && !recovery_replaced_ && recovery_probes_ < kProbeCap)
+        if (rejection_streak_ >= kRejectionStreak && !probe_open_ &&
+            probe_samples_.size() < static_cast<size_t>(kProbeCap)) {
             probe_open_ = true;
+        }
     }
 
     void close_partial_probe() {
         probe_open_ = false;
         probe_samples_.clear();
-        for (int i = 0; i < 3; ++i) probe_paths_[i].clear();
+        recovery_probes_ = 0;
+    }
+
+    static std::vector<double> tail20(const std::vector<double>& values) {
+        if (values.size() < static_cast<size_t>(kProbeCap)) return {};
+        return std::vector<double>(values.end() - kProbeCap, values.end());
+    }
+
+    void commit_probe_window() {
+        const std::vector<double> transfer = tail20(paths_[0]);
+        const std::vector<double> present = tail20(paths_[2]);
+        if (transfer.size() != static_cast<size_t>(kProbeCap) || present.size() != static_cast<size_t>(kProbeCap)) {
+            close_partial_probe();
+            return;
+        }
+        paths_[0] = transfer;
+        paths_[1] = probe_samples_;
+        paths_[2] = present;
+        samples_.resize(static_cast<size_t>(kProbeCap));
+        for (int i = 0; i < kProbeCap; ++i)
+            samples_[static_cast<size_t>(i)] = transfer[static_cast<size_t>(i)] + probe_samples_[static_cast<size_t>(i)] +
+                                               present[static_cast<size_t>(i)];
+        probe_samples_.clear();
+        probe_open_ = false;
+        recovery_replaced_ = true;
+        recovery_probes_ = kProbeCap;
     }
 
     static constexpr int kRejectionStreak = 8;
@@ -173,7 +192,6 @@ private:
     std::vector<double> samples_;
     std::vector<double> paths_[3];
     std::vector<double> probe_samples_;
-    std::vector<double> probe_paths_[3];
 };
 
 }  // namespace opensli

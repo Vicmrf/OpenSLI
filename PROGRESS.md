@@ -6,6 +6,43 @@ Branch: `develop/presentation-runtime`. Do not merge to `main` or tag v1.0 from 
 
 Follow [the roadmap](ROADMAP.md). Stock NVIDIA stays the default backend. The link runs below are one RTX 5090. They are not a second-GPU, peer, or USB4 result. Loopback workers seal with AES-GCM. The nonce file is locked across writers, and the replay high-water mark is stored before a request is accepted. Non-loopback stays disabled. Helper post, a second display, and peer DMA still require physical validation.
 
+## Recovery off the present path, NV12, and dirty tiles
+
+Date: 17 December 2026, GPU log `results/gpu-checks-2026-12-17-dirty.txt` at about 22:21. One RTX 5090 at `0000:01:00.0`. No firmware, driver, BIOS, or security setting was changed. The tables in the sections below stay as recorded.
+
+Recalibration probes are not part of native presentation. `admit()` only pauses a probe window. `observe_probe` records a processing sample after presentation has already returned, and a full window of 20 rebuilds the full-cycle estimate from the measured transfer and composition paths plus that processing sample. A pause keeps the samples already taken, so a later rejection streak can finish the same window. A CPU run of 300 frames rejected until the 20th probe, then admitted 273 frames. The estimate became 5 ms while transfer p95 stayed 2 ms and present p95 stayed 1 ms. The 5% gate, the 20-sample rule, and the 1 ms margin were not changed. On this GPU run both deadline budgets admitted work (60 Hz estimate 2.9385 ms, 120 Hz estimate 2.9048 ms) and `recovery_probes` stayed 0, because the present loop does not execute a probe.
+
+NV12 now uses one BT.601 full-range matrix for the forward conversion and the reconstruction. Chroma is the average of each 2×2 source block, not a difference against already-quantized luma. CPU checks keep black, white, and gray exact and keep solid red, green, and blue within 2 MSE and above 40 dB. The 1280×720 gradient in this run is a new sample, not a replacement of the 20:45 table:
+
+| Packing | Packed bytes | Conversion (ms) | Transfer p50 (ms) | Total (ms) | RGB MSE | PSNR (dB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| RGBA8 | 3686400 | 0 | 1.48755 | 1.48755 | 0 | infinite |
+| RGB10A2 | 3686400 | 1.7402 | 1.5001 | 3.2403 | 0 | infinite |
+| NV12 | 1382400 | 4.5986 | 0.7608 | 5.3594 | 26.3855 | 33.9172 |
+| Half RGBA8 | 921600 | 1.2975 | 0.61415 | 1.91165 | 32.1667 | 33.0567 |
+| Dirty RGBA8, 8×8 | 256 | 0.0002 | 0.30265 | 0.30285 | 0 | infinite |
+
+Half resolution was slower than RGBA8 in the 20:45 sample as well: 2.7989 ms versus 2.70295 ms. The earlier note that said half resolution reduced total time was wrong. This later sample is also slower (1.91165 ms versus 1.48755 ms). RGB10A2 is still not an HDR mode. NV12 moved fewer bytes and cost more once conversion was included.
+
+Dirty-region transport detects changed tiles, merges adjacent runs, and keeps a destination image. A resize, a camera cut, or a dropped frame invalidates that image and the next publish sends the whole frame. A region that is not cheaper than the full frame also falls back. The 128×128 study changed one 8×8 corner. Host memcpy is `transfer_ms`. `device_transfer_ms` is the same-adapter staged copy of that packed size, 4 samples. It is not a second GPU.
+
+| Tile | Packed bytes | Rects | Detect (ms) | Pack (ms) | Host transfer (ms) | Reconstruct (ms) | Validate (ms) | Device transfer p50 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 272 | 1 | 0.0044 | 0.0022 | 0.0001 | 0 | 0.0009 | 0.273 |
+| 16 | 1040 | 1 | 0.0042 | 0.0033 | 0.0002 | 0.0001 | 0.0009 | 0.2731 |
+| 32 | 4112 | 1 | 0.0034 | 0.0036 | 0.0004 | 0.0001 | 0.001 | 0.31385 |
+| 64 | 16400 | 1 | 0.0026 | 0.0052 | 0.0008 | 0.0002 | 0.001 | 0.29165 |
+
+The full frame is 65536 bytes. Every tile stayed under that and reconstructed exactly. Device time did not fall in tile order across four samples. CPU tests also merge two adjacent 8×8 tiles into one 16×8 rectangle, keep a second corner update on the same history, and force a full frame after resize, a cut, and a dropped frame.
+
+Engine replay now rejects an id at or below the newest attempt even after the 32-entry record drops it, and it rejects the same id with a different deadline. A CPU test submitted 10,000 frames, rejected a stale id and a changed deadline without a second fallback, and accepted id 0 again after an epoch change. Service admission stores the estimate and byte count from `next()`. A task with a different cost does not run. `begin_frame` drops outstanding admissions. The stored list stops at 8.
+
+PCI addresses and UUIDs are canonicalized before comparison. `0000:1:00.0` matches `0000:01:00.0`. Dashes and letter case do not make a second UUID. A zero UUID and a device above 31 stay rejected.
+
+The physical commissioning suite has seven gates: the 5090/5080 pair, the AOOSTAR AG03, route, USB4, OCuLink, peer DMA, and secondary presentation. On this machine `physical_ready` is no. The dock was not detected. Peer DMA stays closed. Caller flags can open the conjunction in a CPU test; that is not a hardware reading.
+
+Under a light load, `nvidia-smi -q` and `--query-gpu` read generation 5 and width 2 at `2026/12/17 22:21:38.742` and `22:21:39.058`, both at 29% utilization. The width is still 2 of 16. This sample is not the 94% load reading and does not replace it.
+
 ## Admission, recovery probes, and the bandwidth study
 
 Date: 17 December 2026, GPU log `results/gpu-checks-2026-12-17-recovery.txt` at about 20:45. One RTX 5090 at `0000:01:00.0`. No firmware, driver, BIOS, or security setting was changed. The tables in the next section stay as recorded. This run is a later sample of the same instruments.
@@ -28,7 +65,7 @@ The bandwidth study is experimental and same-adapter. It packs a 1280×720 gradi
 | Half RGBA8 | 921600 | 1.6118 | 1.1871 | 2.7989 | 32.1667 | no |
 | Dirty RGBA8, 8×8 | 256 | 0.0003 | 0.54885 | 0.54915 | 0 | yes |
 
-On this sample, NV12 and RGB10A2 moved fewer or the same bytes and still cost more once conversion was included. The half-resolution row reduced total time and did not reconstruct exactly. The dirty-region row reduced bytes and total time and reconstructed exactly. None of these rows is a dual-GPU or USB4 measurement.
+On this sample, NV12 and RGB10A2 moved fewer or the same bytes and still cost more once conversion was included. The half-resolution row took 2.7989 ms against 2.70295 ms for RGBA8, so it was slower, and it did not reconstruct exactly. The dirty-region row reduced bytes and total time and reconstructed exactly. None of these rows is a dual-GPU or USB4 measurement.
 
 A compact simulation of four jobs cancelled after two. Two completed, two were cancelled, and two secondary presents were counted. The result stayed simulated, including the case where a second adapter record is marked attached. No second GPU presented a frame.
 

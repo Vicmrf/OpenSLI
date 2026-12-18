@@ -48,9 +48,13 @@ public:
         budget_ = remaining;
         used_ms_ = 0;
         used_bytes_ = 0;
+        release_admissions();
     }
 
-    void cancel() { cancelled_ = true; }
+    void cancel() {
+        cancelled_ = true;
+        release_admissions();
+    }
     bool cancelled() const { return cancelled_; }
 
     // Drops one queued inference task. Presentation work is left in place.
@@ -101,12 +105,15 @@ public:
         if (time_over || frame_over || model_over) return AdmitCode::OverBudget;
         out = task;
         infer_.pop_front();
+        if (static_cast<int>(admitted_.size()) >= kCapacity) return AdmitCode::Full;
         used_ms_ += task.estimate_ms;
         used_bytes_ += task.bytes;
         resident_ += task.bytes;
-        admitted_ids_.push_back(out.id);
+        admitted_.push_back(Admission{out.id, out.estimate_ms, out.bytes, out.kind});
         return AdmitCode::Ok;
     }
+
+    int pending_admissions() const { return static_cast<int>(admitted_.size()); }
 
     // Runs one inference task that next() already admitted. Budget, cancellation, and
     // presentation priority are checked before the work callback. A stopped job is not a completion.
@@ -115,7 +122,7 @@ public:
         ServiceJob job;
         if (task.kind != JobClass::Inference || chunks < 1) return job;
         const bool cancel_now = cancelled_ || (cancel && cancel->load());
-        if (!take_admission(task.id)) {
+        if (!take_admission(task)) {
             if (cancel_now) job.cancelled = true;
             return job;
         }
@@ -154,10 +161,22 @@ public:
     }
 
 private:
-    bool take_admission(int id) {
-        for (auto it = admitted_ids_.begin(); it != admitted_ids_.end(); ++it) {
-            if (*it == id) {
-                admitted_ids_.erase(it);
+    struct Admission {
+        int id = 0;
+        double estimate_ms = 0;
+        uint64_t bytes = 0;
+        JobClass kind = JobClass::Inference;
+    };
+
+    void release_admissions() {
+        for (const auto& item : admitted_) release_resident(item.bytes);
+        admitted_.clear();
+    }
+
+    bool take_admission(const Task& task) {
+        for (auto it = admitted_.begin(); it != admitted_.end(); ++it) {
+            if (it->id == task.id && it->kind == task.kind && it->bytes == task.bytes && it->estimate_ms == task.estimate_ms) {
+                admitted_.erase(it);
                 return true;
             }
         }
@@ -180,7 +199,7 @@ private:
     uint64_t model_bytes_ = UINT64_MAX;
     uint64_t resident_ = 0;
     bool cancelled_ = false;
-    std::deque<int> admitted_ids_;
+    std::deque<Admission> admitted_;
     std::deque<Task> present_;
     std::deque<Task> infer_;
 };

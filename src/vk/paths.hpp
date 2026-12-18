@@ -2,6 +2,7 @@
 #include "present.hpp"
 #include "../runtime/scene.hpp"
 #include "../transport/bandwidth.hpp"
+#include "../transport/dirty.hpp"
 #include "../transport/identity.hpp"
 #include "../transport/link.hpp"
 #include "../transport/stock_nvidia.hpp"
@@ -163,6 +164,15 @@ std::string format_frame_phases(const FramePhaseSet& set);
 // Eight samples of each packed size. Quality is the CPU reconstruction. Not an HDR mode.
 BandwidthStudy measure_bandwidth(const ListedAdapter& adapter);
 std::string format_bandwidth(const BandwidthStudy& study);
+
+struct DirtyStudy {
+    std::string error;
+    bool same_adapter = false;
+    std::vector<DirtyMetrics> rows;
+};
+
+DirtyStudy measure_dirty_tiles(const ListedAdapter& adapter);
+std::string format_dirty(const DirtyStudy& study);
 // Back-to-back calibrated device and host timestamps, when the device advertises them.
 ClockReport measure_clock(const ListedAdapter& adapter);
 std::string format_clock(const ClockReport& report);

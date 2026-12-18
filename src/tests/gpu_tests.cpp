@@ -144,7 +144,7 @@ int main() {
             const int explained = trace.rejected_estimate + trace.rejected_capacity + trace.rejected_other;
             if (explained != cycles.predicted_fallback || trace.content_reject + trace.present_guard != cycles.fallback_after_post ||
                 trace.samples < 20 || !(trace.estimate_ms > 0 && trace.estimate_ms < 1e6) ||
-                (cycles.predicted_fallback >= 8 && trace.recovery_probes < 1)) {
+                trace.recovery_probes != 0) {
                 ++failures;
             }
         };
@@ -295,6 +295,22 @@ int main() {
                       << " hardware_present " << (compact.hardware_present ? "yes" : "no")
                       << " " << compact.note << "\n";
             if (compact.completed != 2 || compact.cancelled != 2 || compact.hardware_present || !compact.secondary_simulated) ++failures;
+            const opensli::DirtyStudy dirty = opensli::measure_dirty_tiles(selected);
+            std::cout << opensli::format_dirty(dirty);
+            if (!dirty.error.empty() || !dirty.same_adapter || dirty.rows.size() != 4) ++failures;
+            uint64_t previous_packed = 0;
+            for (const auto& row : dirty.rows) {
+                if (!row.valid || !row.device_timed || !(row.device_transfer_ms > 0) || row.packed_bytes == 0 || row.packed_bytes < previous_packed ||
+                    row.detect_ms < 0 || row.pack_ms < 0 || row.transfer_ms < 0 || row.reconstruct_ms < 0 || row.validate_ms < 0) {
+                    ++failures;
+                }
+                previous_packed = row.packed_bytes;
+            }
+            if (!dirty.rows.empty() && (dirty.rows.front().full_frame || dirty.rows.front().tile != 8 || dirty.rows.back().tile != 64)) ++failures;
+            const opensli::CommissionSuite suite = opensli::commission_physical(commission_rows);
+            std::cout << "commission_suite physical_ready " << (suite.physical_ready ? "yes" : "no")
+                      << " checks " << suite.checks.size() << "\n";
+            if (suite.physical_ready || suite.checks.empty() || (listed.size() < 2 && !suite.pair.pending)) ++failures;
             const opensli::LadderReport ladder = opensli::measure_staged_ladder(selected, selected);
             std::cout << opensli::format_ladder(ladder);
             if (!ladder.error.empty() || !ladder.same_adapter || ladder.source_index != selected.index ||
