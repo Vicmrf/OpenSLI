@@ -6,6 +6,16 @@ Branch: `develop/presentation-runtime`. Do not merge to `main` or tag v1.0 from 
 
 Follow [the roadmap](ROADMAP.md). Stock NVIDIA stays the default backend. The link runs below are one RTX 5090. They are not a second-GPU, peer, or USB4 result. Loopback workers seal with AES-GCM. The nonce file is locked across writers, and the replay high-water mark is stored before a request is accepted. Non-loopback stays disabled. Helper post, a second display, and peer DMA still require physical validation.
 
+## Fresh probes, stale residency, and identity gates
+
+Date: 17 December 2026, GPU log `results/gpu-checks-2026-12-17-probes.txt`. One RTX 5090 at `0000:01:00.0`. No firmware, driver, BIOS, or security setting was changed. Earlier tables stay as recorded.
+
+A recovery probe is a new processing measurement taken after native presentation returns. It is not the processing percentile already stored by the scheduler. Transfer and present costs stay in the estimate. One epoch keeps a single 20-sample window, and a request from the previous epoch is dropped when the epoch changes. The moving-scene budget loop was run on the CPU for 60 frames at the 120 Hz deadline. Training used 1 ms transfer, 9 ms processing, and 1 ms present, so the estimate started at 12 ms. When the fresh processing sample fell to 1 ms, 20 probes replaced that path, the estimate became 4 ms, transfer p95 stayed 1 ms, and present p95 stayed 1 ms. The run admitted 33 frames and rejected 27. The same loop with processing held at 9 ms recorded exactly 20 probes, left the estimate at 12 ms, and admitted nothing. Both runs are CPU simulations. On this GPU both deadline budgets still admitted every frame, so the probe window never opened and `recovery_probes` stayed 0. The 60 Hz estimate was 3.2718 ms. The 120 Hz estimate was 3.2037 ms and the final estimate was 3.3149 ms. This is a new sample.
+
+Model capacity is checked again before a callback. Two 5-unit jobs admitted at a capacity of 10 were both rejected, without a callback, after the capacity became 5. Each rejection returned its reservation, and a later 5-unit job was admitted.
+
+The staged ladder is called only when both adapters have a canonical PCI address and a non-zero UUID, and those identities differ in both fields. Reversed 5080-then-5090 enumeration still selects the pair. A malformed PCI address, a zero UUID, a duplicate UUID, and a duplicate PCI address produce no measurement call. On this machine the collector printed `single_gpu yes`, `measurement_ran no`, and `dual_verified no`. The same-adapter ladder still ran separately. The 5080, the AOOSTAR AG03, peer DMA, USB4, and OCuLink remain unmeasured.
+
 ## Asynchronous probes, surviving admissions, and measured commissioning
 
 Date: 17 December 2026, GPU log `results/gpu-checks-2026-12-17-async.txt`. One RTX 5090 at `0000:01:00.0`. No firmware, driver, BIOS, or security setting was changed. The tables in the sections below stay as recorded.

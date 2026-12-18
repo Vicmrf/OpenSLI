@@ -1140,6 +1140,8 @@ MovingScene measure_moving_scene(uint32_t width, uint32_t height, int frames, in
             else if (estimate_blocks) ++scene.budget_trace.rejected_estimate;
             else ++scene.budget_trace.rejected_other;
             if (estimate_blocks) recovery.request(scheduler);
+        } else {
+            recovery.align(scheduler);
         }
         Pixels posted;
         if (admitted) posted = sharpen(image, i);
@@ -1175,8 +1177,15 @@ MovingScene measure_moving_scene(uint32_t width, uint32_t height, int frames, in
             else ++scene.cycles.predicted_fallback;
             if (elapsed > budget) ++scene.cycles.native_late;
         }
-        const double trained_process = scheduler.path_p95(1);
-        if (std::isfinite(trained_process) && recovery.collect(scheduler, trained_process)) ++scene.budget_trace.recovery_probes;
+        if (recovery.due(scheduler)) {
+            const auto probe_start = Clock::now();
+            const Pixels probe_frame = sharpen(image, i);
+            (void)probe_frame;
+            const double fresh_process = elapsed_ms(probe_start, Clock::now());
+            if (recovery.collect(scheduler, fresh_process)) ++scene.budget_trace.recovery_probes;
+        } else {
+            recovery.align(scheduler);
+        }
     }
     scene.budget_trace.final_estimate_ms = scheduler.estimate();
     scene.budget_trace.recovery_replaced = scheduler.recovery_replaced();
@@ -1225,19 +1234,13 @@ MovingScene measure_moving_scene(uint32_t width, uint32_t height, int frames, in
 CommissionMode collect_commission_mode(const std::vector<ListedAdapter>& listed) {
     std::vector<CommissionAdapter> rows;
     rows.reserve(listed.size());
-    const ListedAdapter* primary = nullptr;
-    const ListedAdapter* secondary = nullptr;
-    int nvidia = 0;
-    for (const auto& adapter : listed) {
+    for (const auto& adapter : listed)
         rows.push_back(CommissionAdapter{adapter.name, adapter.pci, adapter.uuid, adapter.vendor});
-        if (adapter.vendor != 0x10DEu || canonical_pci(adapter.pci).empty() || !uuid_identity_ok(adapter.uuid)) continue;
-        ++nvidia;
-        if (!primary && adapter.name.find("5090") != std::string::npos) primary = &adapter;
-        else if (!secondary && adapter.name.find("5080") != std::string::npos) secondary = &adapter;
-    }
+    const DualMeasureGate gate = gate_staged_ladder(rows);
     MeasuredPair link;
-    if (nvidia >= 2 && primary && secondary && canonical_pci(primary->pci) != canonical_pci(secondary->pci)) {
-        const LadderReport ladder = measure_staged_ladder(*primary, *secondary);
+    if (gate.call) {
+        const LadderReport ladder = measure_staged_ladder(listed[static_cast<size_t>(gate.source)],
+                                                           listed[static_cast<size_t>(gate.destination)]);
         link.attempted = true;
         link.same_adapter = ladder.same_adapter;
         link.source_index = ladder.source_index;

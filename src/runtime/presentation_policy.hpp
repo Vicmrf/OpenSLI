@@ -36,6 +36,7 @@ public:
         rejection_streak_ = 0;
         recovery_probes_ = 0;
         recovery_replaced_ = false;
+        probe_committed_ = false;
         close_partial_probe();
     }
 
@@ -128,6 +129,8 @@ public:
 private:
     void note_estimate_rejection() {
         ++rejection_streak_;
+        // One 20-sample window per epoch. A slow workload cannot open another.
+        if (probe_committed_) return;
         if (rejection_streak_ >= kRejectionStreak && !probe_open_ &&
             probe_samples_.size() < static_cast<size_t>(kProbeCap)) {
             probe_open_ = true;
@@ -162,6 +165,7 @@ private:
         probe_samples_.clear();
         probe_open_ = false;
         recovery_replaced_ = true;
+        probe_committed_ = true;
         recovery_probes_ = kProbeCap;
     }
 
@@ -188,6 +192,7 @@ private:
     int rejection_streak_ = 0;
     int recovery_probes_ = 0;
     bool probe_open_ = false;
+    bool probe_committed_ = false;
     bool recovery_replaced_ = false;
     std::vector<double> samples_;
     std::vector<double> paths_[3];

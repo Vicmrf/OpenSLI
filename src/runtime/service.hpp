@@ -76,7 +76,11 @@ public:
     }
 
     // Model capacity is resident storage. begin_frame renews time only.
-    void set_model_capacity(uint64_t bytes) { model_bytes_ = bytes; }
+    // Shrinking below the reservations already held marks those admissions stale.
+    void set_model_capacity(uint64_t bytes) {
+        model_bytes_ = bytes;
+        residency_stale_ = resident_ > model_bytes_;
+    }
     uint64_t model_capacity() const { return model_bytes_; }
     uint64_t resident_bytes() const { return resident_; }
     void release_resident(uint64_t bytes) { resident_ = bytes >= resident_ ? 0 : resident_ - bytes; }
@@ -127,28 +131,42 @@ public:
             if (cancel_now) job.cancelled = true;
             return job;
         }
-        if (cancel_now) {
+        auto release_unused = [&]() {
             release_reservation(task);
+            if (admitted_.empty()) residency_stale_ = resident_ > model_bytes_;
+        };
+        if (cancel_now) {
+            release_unused();
             job.cancelled = true;
             return job;
         }
         if (!present_.empty()) {
-            release_reservation(task);
+            release_unused();
             job.preempted = true;
+            return job;
+        }
+        // Capacity may have shrunk since next(). The whole unused set is rejected
+        // before any callback, and each rejection returns its reservation.
+        if (residency_stale_ || resident_ > model_bytes_ || !chunk_fits(task, false)) {
+            release_unused();
+            job.over_budget = true;
             return job;
         }
         job.admitted = true;
         for (int step = 0; step < chunks; ++step) {
             if (cancelled_ || (cancel && cancel->load())) {
                 job.cancelled = true;
+                if (step == 0) release_unused();
                 return job;
             }
             if (!present_.empty()) {
                 job.preempted = true;
+                if (step == 0) release_unused();
                 return job;
             }
-            if (!chunk_fits(task, step > 0)) {
+            if (resident_ > model_bytes_ || !chunk_fits(task, step > 0)) {
                 job.over_budget = true;
+                if (step == 0) release_unused();
                 return job;
             }
             if (step > 0) {
@@ -186,6 +204,7 @@ private:
             else used_ms_ -= item.estimate_ms;
         }
         admitted_.clear();
+        residency_stale_ = resident_ > model_bytes_;
     }
 
     bool take_admission(const Task& task) {
@@ -213,6 +232,7 @@ private:
     uint64_t used_bytes_ = 0;
     uint64_t model_bytes_ = UINT64_MAX;
     uint64_t resident_ = 0;
+    bool residency_stale_ = false;
     bool cancelled_ = false;
     std::deque<Admission> admitted_;
     std::deque<Task> present_;

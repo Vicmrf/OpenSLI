@@ -422,6 +422,33 @@ void test_service_and_passes() {
     expect(faster.estimate_before == 44 && faster.probes == 20 && faster.admitted == 273 && faster.rejected == 27 &&
                faster.estimate_after == 5 && faster.transfer_p95 == 2 && faster.present_p95 == 1 && faster.recovered,
            "a workload that becomes faster is admitted after asynchronous probes");
+    double pace = 0;
+    expect(refresh_budget_ms(120, pace), "120 Hz deadline");
+    Scheduler dropping(2, 1.0);
+    for (int i = 0; i < 20; ++i) dropping.observe(1, 9, 1);
+    const MovingBudget dropped = run_moving_budget(dropping, 60, pace, [](int) { return 1.0; });
+    expect(dropped.frames == 60 && dropped.probes == 20 && dropped.admitted == 33 && dropped.rejected == 27 &&
+               dropped.estimate_before == 12 && dropped.estimate_after == 4 && dropped.replaced &&
+               dropped.transfer_p95 == 1 && dropped.process_p95 == 1 && dropped.present_p95 == 1,
+           "the moving-scene loop admits once fresh processing falls from 9 ms to 1 ms");
+    Scheduler stuck(2, 1.0);
+    for (int i = 0; i < 20; ++i) stuck.observe(1, 9, 1);
+    const MovingBudget slow_scene = run_moving_budget(stuck, 60, pace, [](int) { return 9.0; });
+    expect(slow_scene.probes == AsyncProbes::kCap && slow_scene.admitted == 0 && slow_scene.rejected == 60 &&
+               slow_scene.estimate_after == 12 && slow_scene.transfer_p95 == 1 && slow_scene.process_p95 == 9 &&
+               slow_scene.present_p95 == 1 && !stuck.probe_open() && !stuck.observe_probe(9),
+           "a slow moving scene keeps one 20-probe window and stays rejected");
+    Scheduler aged(2, 1.0);
+    for (int i = 0; i < 20; ++i) aged.observe(1, 9, 1);
+    for (int i = 0; i < 8; ++i) expect(!aged.admit(Frame{i + 1, pace, 0}, 0), "open a probe in the old epoch");
+    AsyncProbes old_probes;
+    old_probes.request(aged);
+    expect(old_probes.queued() == 1 && aged.recovery_probes() == 0, "the old epoch has a request and no sample");
+    aged.invalidate_history();
+    expect(!old_probes.collect(aged, 9) && old_probes.queued() == 0 && aged.recovery_probes() == 0 && aged.epoch() == 1,
+           "a measurement from the previous epoch is not applied");
+    for (int i = 0; i < 8; ++i) expect(!aged.admit(Frame{i + 1, pace, aged.epoch()}, 0), "the new epoch can open its own probe");
+    expect(aged.probe_open() && !old_probes.due(aged), "the cleared request does not measure the new epoch");
 
     Scheduler clock(2, 0);
     for (int i = 0; i < 20; ++i) clock.observe(1, 0, 0);
@@ -616,6 +643,26 @@ void test_service_and_passes() {
     Task after_preempt;
     expect(stage.next(after_preempt) == AdmitCode::Ok && after_preempt.id == 4 && stage.resident_bytes() == 40,
            "a later job consumes the released reservation");
+    ServiceQueue shrink(Budget{100, 1000});
+    shrink.set_model_capacity(10);
+    expect(shrink.push(Task{JobClass::Inference, 1, 5, 11}) == AdmitCode::Ok, "queue the first 5-unit job");
+    expect(shrink.push(Task{JobClass::Inference, 1, 5, 12}) == AdmitCode::Ok, "queue the second 5-unit job");
+    Task left_job;
+    Task right_job;
+    expect(shrink.next(left_job) == AdmitCode::Ok && shrink.next(right_job) == AdmitCode::Ok && shrink.resident_bytes() == 10,
+           "both 5-unit jobs are admitted under the old capacity");
+    shrink.set_model_capacity(5);
+    int shrink_calls = 0;
+    const ServiceJob left_run = shrink.execute(left_job, 1, nullptr, [&](int) { ++shrink_calls; });
+    expect(left_run.over_budget && !left_run.admitted && shrink_calls == 0 && shrink.resident_bytes() == 5,
+           "the first job is rejected and its reservation is released");
+    const ServiceJob right_run = shrink.execute(right_job, 1, nullptr, [&](int) { ++shrink_calls; });
+    expect(right_run.over_budget && !right_run.admitted && shrink_calls == 0 && shrink.resident_bytes() == 0,
+           "the second job is rejected before its callback");
+    expect(shrink.push(Task{JobClass::Inference, 1, 5, 13}) == AdmitCode::Ok, "queue a job for the released capacity");
+    Task refit;
+    expect(shrink.next(refit) == AdmitCode::Ok && refit.id == 13 && shrink.resident_bytes() == 5,
+           "a later 5-unit job fits the reduced capacity");
     int unadmitted_calls = 0;
     const ServiceJob skipped_job = drained.execute(Task{JobClass::Inference, 1, 1, 92}, 1, nullptr, [&](int) { ++unadmitted_calls; });
     expect(!skipped_job.admitted && !skipped_job.completed && unadmitted_calls == 0, "execution requires admission");
@@ -1753,6 +1800,30 @@ void test_identity_and_percentiles() {
     staged.same_adapter = false;
     staged.peer = true;
     expect(!commission_measured({only, secondary}, staged).dual_verified, "peer DMA is not accepted from this mode");
+    int measured_pairs = 0;
+    int measured_source = -1;
+    int measured_destination = -1;
+    const int reversed_calls = measure_if_distinct({secondary, only}, [&](const DualMeasureGate& gate) {
+        ++measured_pairs;
+        measured_source = gate.source;
+        measured_destination = gate.destination;
+    });
+    expect(reversed_calls == 1 && measured_pairs == 1 && measured_source == 1 && measured_destination == 0,
+           "reversed enumeration still measures two distinct adapters");
+    CommissionAdapter broken_pci{"NVIDIA GeForce RTX 5080", "0000:00:20.0", "00000000000000000000000000005080", 0x10DE};
+    CommissionAdapter zero_id{"NVIDIA GeForce RTX 5080", "0000:65:00.0", "00000000-0000-0000-0000-000000000000", 0x10DE};
+    CommissionAdapter junk{"NVIDIA GeForce RTX 5080", "not-a-pci", "not-a-uuid", 0x10DE};
+    expect(measure_if_distinct({only, broken_pci}, [&](const DualMeasureGate&) { ++measured_pairs; }) == 0 &&
+               measure_if_distinct({only, zero_id}, [&](const DualMeasureGate&) { ++measured_pairs; }) == 0 &&
+               measure_if_distinct({only, junk}, [&](const DualMeasureGate&) { ++measured_pairs; }) == 0 &&
+               measured_pairs == 1,
+           "a malformed PCI address or UUID does not measure");
+    CommissionAdapter copied_uuid{"NVIDIA GeForce RTX 5080", "0000:65:00.0", "00000000-0000-0000-0000-000000005090", 0x10DE};
+    CommissionAdapter copied_pci{"NVIDIA GeForce RTX 5080", "0000:1:00.0", "00000000000000000000000000005080", 0x10DE};
+    expect(measure_if_distinct({only, copied_uuid}, [&](const DualMeasureGate&) { ++measured_pairs; }) == 0 &&
+               measure_if_distinct({only, copied_pci}, [&](const DualMeasureGate&) { ++measured_pairs; }) == 0 &&
+               measured_pairs == 1,
+           "a duplicate PCI address or UUID produces no measurement");
 }
 
 int main() {

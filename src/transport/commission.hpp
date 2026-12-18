@@ -173,6 +173,45 @@ struct CommissionMode {
     std::string detail;
 };
 
+// Indices into the same adapter vector. `call` is true only when both rows have a
+// canonical PCI address and a non-zero UUID, and those two identities differ in both fields.
+struct DualMeasureGate {
+    bool call = false;
+    int source = -1;
+    int destination = -1;
+};
+
+inline DualMeasureGate gate_staged_ladder(const std::vector<CommissionAdapter>& adapters) {
+    DualMeasureGate gate;
+    const std::vector<CommissionAdapter> rows = normalized_adapters(adapters);
+    int source = -1;
+    int destination = -1;
+    for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
+        const CommissionAdapter& row = rows[static_cast<size_t>(i)];
+        if (row.vendor != 0x10DEu) continue;
+        if (!pci_identity_ok(row.pci) || !uuid_identity_ok(row.uuid)) continue;
+        if (source < 0 && row.name.find("5090") != std::string::npos) source = i;
+        else if (destination < 0 && row.name.find("5080") != std::string::npos) destination = i;
+    }
+    if (source < 0 || destination < 0 || source == destination) return gate;
+    const CommissionAdapter& primary = rows[static_cast<size_t>(source)];
+    const CommissionAdapter& secondary = rows[static_cast<size_t>(destination)];
+    if (primary.pci == secondary.pci || primary.uuid == secondary.uuid) return gate;
+    gate.call = true;
+    gate.source = source;
+    gate.destination = destination;
+    return gate;
+}
+
+// The measurement function runs only after the gate accepts the pair.
+template <class Measure>
+int measure_if_distinct(const std::vector<CommissionAdapter>& adapters, Measure&& measure) {
+    const DualMeasureGate gate = gate_staged_ladder(adapters);
+    if (!gate.call) return 0;
+    measure(gate);
+    return 1;
+}
+
 // One adapter never becomes a dual result, even if a link record is attached.
 // Two adapters are verified only when a staged copy between them was measured.
 inline CommissionMode commission_measured(const std::vector<CommissionAdapter>& adapters, const MeasuredPair& link = {}) {

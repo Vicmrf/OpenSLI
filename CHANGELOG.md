@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Measure recovery processing after native presentation instead of recycling the stored processing percentile. Keep transfer and present costs, drop a probe when its epoch changes, and stop at one 20-sample window. A 60-frame 120 Hz moving-scene loop admits work when processing falls from 9 ms to 1 ms, and a slow loop stays rejected.
+- Revalidate model residency before a callback when capacity shrinks. Two 5-unit jobs admitted at capacity 10 are both released, without running, after the capacity becomes 5.
+- Call the staged ladder only for a 5090 and a 5080 whose canonical PCI addresses and UUIDs are both valid and distinct. Duplicate and malformed identities make no measurement call.
 - Queue a recovery probe without measuring it, and collect the processing sample only after the presentation timestamp is recorded. A simulated 300-frame workload that becomes faster after training is admitted once those probes replace the processing window.
 - Check the eight-slot admission cap before removing a queued task, so the ninth task remains and runs when a slot frees. Release an unused model reservation when an admitted task is cancelled or preempted before its callback.
 - Add a measured commissioning mode that stays single-GPU on one adapter and verifies two adapters only from a staged copy between them. The physical checklist and the same-adapter ladder stay separate.
