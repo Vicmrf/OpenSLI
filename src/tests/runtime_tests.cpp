@@ -695,6 +695,63 @@ void test_service_and_passes() {
     const ServiceJob fitting_run = refit_queue.execute(fitting_job, 1, nullptr, [&](int) { ++fitting_calls; });
     expect(fitting_run.completed && fitting_run.admitted && !fitting_run.over_budget && fitting_calls == 1,
            "an already-admitted job that now fits runs after the unused release");
+    // No capacity shrink anywhere below: a later-chunk overrun of one job must
+    // not mark the other still-admitted jobs stale.
+    ServiceQueue timed(Budget{12, 1000});
+    timed.set_model_capacity(1000);
+    expect(timed.push(Task{JobClass::Inference, 4, 10, 31}) == AdmitCode::Ok, "no shrink: queue the time-overrun job");
+    expect(timed.push(Task{JobClass::Inference, 4, 10, 32}) == AdmitCode::Ok, "no shrink: queue the second time job");
+    expect(timed.push(Task{JobClass::Inference, 4, 10, 33}) == AdmitCode::Ok, "no shrink: queue the third time job");
+    Task timed_first;
+    Task timed_second;
+    Task timed_third;
+    expect(timed.next(timed_first) == AdmitCode::Ok && timed.next(timed_second) == AdmitCode::Ok &&
+               timed.next(timed_third) == AdmitCode::Ok && timed.resident_bytes() == 30,
+           "no shrink: all three time jobs are admitted within model capacity");
+    int timed_calls = 0;
+    const ServiceJob timed_overrun = timed.execute(timed_first, 3, nullptr, [&](int) { ++timed_calls; });
+    expect(timed_overrun.over_budget && timed_overrun.admitted && timed_overrun.finished == 1 && timed_calls == 1,
+           "no shrink: the first job overruns the frame time budget at a later chunk after one chunk ran");
+    const ServiceJob timed_second_run = timed.execute(timed_second, 1, nullptr, [&](int) { ++timed_calls; });
+    expect(timed_second_run.completed && !timed_second_run.over_budget && timed_calls == 2,
+           "no shrink: the second admitted job still completes after the time overrun");
+    const ServiceJob timed_third_run = timed.execute(timed_third, 1, nullptr, [&](int) { ++timed_calls; });
+    expect(timed_third_run.completed && !timed_third_run.over_budget && timed_calls == 3,
+           "no shrink: the third admitted job still completes after the time overrun");
+    ServiceQueue byte_bound(Budget{1000, 20});
+    byte_bound.set_model_capacity(1000);
+    expect(byte_bound.push(Task{JobClass::Inference, 1, 5, 41}) == AdmitCode::Ok, "no shrink: queue the byte-overrun job");
+    expect(byte_bound.push(Task{JobClass::Inference, 1, 5, 42}) == AdmitCode::Ok, "no shrink: queue the second byte job");
+    expect(byte_bound.push(Task{JobClass::Inference, 1, 5, 43}) == AdmitCode::Ok, "no shrink: queue the third byte job");
+    Task byte_first;
+    Task byte_second;
+    Task byte_third;
+    expect(byte_bound.next(byte_first) == AdmitCode::Ok && byte_bound.next(byte_second) == AdmitCode::Ok &&
+               byte_bound.next(byte_third) == AdmitCode::Ok && byte_bound.resident_bytes() == 15,
+           "no shrink: all three byte jobs are admitted within model capacity");
+    int byte_calls = 0;
+    const ServiceJob byte_overrun = byte_bound.execute(byte_first, 3, nullptr, [&](int) { ++byte_calls; });
+    expect(byte_overrun.over_budget && byte_overrun.admitted && byte_overrun.finished == 2 && byte_calls == 2,
+           "no shrink: the first job overruns the frame byte budget at a later chunk after two chunks ran");
+    const ServiceJob byte_second_run = byte_bound.execute(byte_second, 1, nullptr, [&](int) { ++byte_calls; });
+    expect(byte_second_run.completed && !byte_second_run.over_budget && byte_calls == 3,
+           "no shrink: the second admitted job still completes after the byte overrun");
+    const ServiceJob byte_third_run = byte_bound.execute(byte_third, 1, nullptr, [&](int) { ++byte_calls; });
+    expect(byte_third_run.completed && !byte_third_run.over_budget && byte_calls == 4,
+           "no shrink: the third admitted job still completes after the byte overrun");
+    ServiceQueue plain(Budget{100, 1000});
+    plain.set_model_capacity(100);
+    expect(plain.push(Task{JobClass::Inference, 1, 5, 51}) == AdmitCode::Ok, "no shrink: queue the first plain job");
+    expect(plain.push(Task{JobClass::Inference, 1, 5, 52}) == AdmitCode::Ok, "no shrink: queue the second plain job");
+    Task plain_first;
+    Task plain_second;
+    expect(plain.next(plain_first) == AdmitCode::Ok && plain.next(plain_second) == AdmitCode::Ok,
+           "no shrink: both plain jobs are admitted");
+    int plain_calls = 0;
+    const ServiceJob plain_first_run = plain.execute(plain_first, 2, nullptr, [&](int) { ++plain_calls; });
+    const ServiceJob plain_second_run = plain.execute(plain_second, 2, nullptr, [&](int) { ++plain_calls; });
+    expect(plain_first_run.completed && plain_second_run.completed && plain_calls == 4,
+           "no shrink: both admitted jobs execute normally and complete");
     int unadmitted_calls = 0;
     const ServiceJob skipped_job = drained.execute(Task{JobClass::Inference, 1, 1, 92}, 1, nullptr, [&](int) { ++unadmitted_calls; });
     expect(!skipped_job.admitted && !skipped_job.completed && unadmitted_calls == 0, "execution requires admission");
