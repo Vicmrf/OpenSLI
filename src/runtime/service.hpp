@@ -22,6 +22,14 @@ struct Task {
     int id = 0;
 };
 
+struct ServiceJob {
+    int finished = 0;
+    bool admitted = false;
+    bool completed = false;
+    bool cancelled = false;
+    bool preempted = false;
+};
+
 // Presentation work is always selected before inference.
 // Inference runs only when the remaining frame budget can hold the whole chunk.
 class ServiceQueue {
@@ -96,6 +104,29 @@ public:
         used_bytes_ += task.bytes;
         resident_ += task.bytes;
         return AdmitCode::Ok;
+    }
+
+    // Runs an inference task that has already been admitted. The hook runs before each chunk.
+    // A cancel flag or a queued presentation stops the job. A stopped job is not a completion.
+    template <class Hook>
+    ServiceJob execute(const Task& task, int chunks, const std::atomic<bool>* cancel, Hook&& between) {
+        ServiceJob job;
+        if (task.kind != JobClass::Inference || chunks < 1) return job;
+        job.admitted = true;
+        for (int step = 0; step < chunks; ++step) {
+            between(step);
+            if (cancel && cancel->load()) {
+                job.cancelled = true;
+                return job;
+            }
+            if (!present_.empty()) {
+                job.preempted = true;
+                return job;
+            }
+            ++job.finished;
+        }
+        job.completed = job.finished == chunks;
+        return job;
     }
 
 private:

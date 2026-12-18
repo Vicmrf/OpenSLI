@@ -9,7 +9,9 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -462,6 +464,114 @@ LinkSample read_link_sample(const std::string& pci) {
     return sample;
 }
 
+void read_upstream_link(const std::string& pci, PortLink& gpu, PortLink& parent, PortLink& upstream, int& hops) {
+    gpu = PortLink{};
+    parent = PortLink{};
+    upstream = PortLink{};
+    hops = 0;
+    gpu.role = "gpu";
+    parent.role = "parent";
+    upstream.role = "upstream";
+    const PciLoc loc = parse_pci(pci);
+    if (!loc.ok) {
+        gpu.error = parent.error = "the PCI address was not parsed";
+        return;
+    }
+    DEVINST node = 0;
+    bool found = false;
+    for (const DevNode& item : nvidia_nodes()) {
+        if (!item.loc.ok) continue;
+        if (item.loc.bus != loc.bus || item.loc.device != loc.device || item.loc.function != loc.function) continue;
+        std::wstring writable = item.instance;
+        if (CM_Locate_DevNodeW(&node, writable.data(), CM_LOCATE_DEVNODE_NORMAL) == CR_SUCCESS) found = true;
+        break;
+    }
+    if (!found) {
+        gpu.error = parent.error = upstream.error = "the GPU device node was not found";
+        return;
+    }
+    // {3AB22E31-8264-4b4e-9AF5-A8D2D8E33E62} from pciprop.h. PID 9/10/11/12 are the express link properties.
+    const DEVPROPKEY speed_key = {{0x3ab22e31, 0x8264, 0x4b4e, {0x9a, 0xf5, 0xa8, 0xd2, 0xd8, 0xe3, 0x3e, 0x62}}, 9};
+    const DEVPROPKEY width_key = {{0x3ab22e31, 0x8264, 0x4b4e, {0x9a, 0xf5, 0xa8, 0xd2, 0xd8, 0xe3, 0x3e, 0x62}}, 10};
+    const DEVPROPKEY max_speed_key = {{0x3ab22e31, 0x8264, 0x4b4e, {0x9a, 0xf5, 0xa8, 0xd2, 0xd8, 0xe3, 0x3e, 0x62}}, 11};
+    const DEVPROPKEY max_width_key = {{0x3ab22e31, 0x8264, 0x4b4e, {0x9a, 0xf5, 0xa8, 0xd2, 0xd8, 0xe3, 0x3e, 0x62}}, 12};
+    auto read_link = [](DEVINST target, const DEVPROPKEY& key, ULONG& value) {
+        DEVPROPTYPE type = 0;
+        unsigned char bytes[8] = {};
+        ULONG size = sizeof(bytes);
+        value = 0;
+        if (CM_Get_DevNode_PropertyW(target, &key, &type, bytes, &size, 0) != CR_SUCCESS || size == 0 || size > sizeof(bytes)) return false;
+        if (type == DEVPROP_TYPE_UINT32 && size >= 4) {
+            std::memcpy(&value, bytes, 4);
+        } else if (type == DEVPROP_TYPE_UINT16 && size >= 2) {
+            uint16_t narrow = 0;
+            std::memcpy(&narrow, bytes, 2);
+            value = narrow;
+        } else if (type == DEVPROP_TYPE_BYTE && size >= 1) {
+            value = bytes[0];
+        } else {
+            return false;
+        }
+        return value != 0;
+    };
+    auto fill = [&](DEVINST target, PortLink& link) {
+        ULONG speed = 0;
+        ULONG width = 0;
+        if (!read_link(target, speed_key, speed) || !read_link(target, width_key, width)) {
+            link.error = "the Windows PCI link property was not present";
+            return;
+        }
+        link.speed.known = true;
+        link.speed.value = speed;
+        link.speed.evidence = Evidence::Detected;
+        link.speed.source = "windows-pci-property";
+        link.width.known = true;
+        link.width.value = width;
+        link.width.evidence = Evidence::Detected;
+        link.width.source = "windows-pci-property";
+        if (speed >= 1 && speed <= 6) link.generation = static_cast<int>(speed);
+        ULONG maximum = 0;
+        if (read_link(target, max_speed_key, maximum) && maximum > 0) {
+            link.max_speed.known = true;
+            link.max_speed.value = maximum;
+            link.max_speed.evidence = Evidence::Detected;
+            link.max_speed.source = "windows-pci-property";
+        }
+        if (read_link(target, max_width_key, maximum) && maximum > 0) {
+            link.max_width.known = true;
+            link.max_width.value = maximum;
+            link.max_width.evidence = Evidence::Detected;
+            link.max_width.source = "windows-pci-property";
+        }
+    };
+    fill(node, gpu);
+    DEVINST current = node;
+    bool found_upstream = false;
+    int matched_hop = 0;
+    int walked = 0;
+    for (int guard = 0; guard < 8; ++guard) {
+        DEVINST next = 0;
+        if (CM_Get_Parent(&next, current, 0) != CR_SUCCESS) break;
+        ++walked;
+        PortLink candidate;
+        candidate.role = walked == 1 ? "parent" : "upstream";
+        fill(next, candidate);
+        if (walked == 1) parent = candidate;
+        if (!found_upstream && candidate.width.known) {
+            upstream = candidate;
+            upstream.role = "upstream";
+            matched_hop = walked;
+            found_upstream = true;
+        }
+        current = next;
+    }
+    hops = found_upstream ? matched_hop : 0;
+    if (!found_upstream) {
+        upstream.role = "upstream";
+        upstream.error = "no upstream bridge reported a link width";
+    }
+}
+
 LinkReading read_nvidia_link(const std::string& pci) {
     LinkReading reading;
     reading.pci = pci;
@@ -636,6 +746,29 @@ std::string format_link_phases(const LinkPhaseReport& report) {
         if (!sample.error.empty()) out << " error " << sample.error;
         out << "\n";
     }
+    auto port_line = [&](const PortLink& link) {
+        out << "link_port " << link.role
+            << " speed " << (link.speed.known ? std::to_string(link.speed.value) : "unknown")
+            << " gen " << (link.generation > 0 ? std::to_string(link.generation) : "unknown")
+            << " width " << (link.width.known ? std::to_string(link.width.value) : "unknown")
+            << " max_speed " << (link.max_speed.known ? std::to_string(link.max_speed.value) : "unknown")
+            << " max_width " << (link.max_width.known ? std::to_string(link.max_width.value) : "unknown")
+            << " evidence " << evidence_label(link.width.known ? link.width.evidence : Evidence::Unknown);
+        if (!link.error.empty()) out << " error " << link.error;
+        out << "\n";
+    };
+    port_line(report.gpu_port);
+    port_line(report.parent_port);
+    out << "link_port upstream hops " << report.upstream_hops
+        << " speed " << (report.upstream_port.speed.known ? std::to_string(report.upstream_port.speed.value) : "unknown")
+        << " gen " << (report.upstream_port.generation > 0 ? std::to_string(report.upstream_port.generation) : "unknown")
+        << " width " << (report.upstream_port.width.known ? std::to_string(report.upstream_port.width.value) : "unknown")
+        << " max_speed " << (report.upstream_port.max_speed.known ? std::to_string(report.upstream_port.max_speed.value) : "unknown")
+        << " max_width " << (report.upstream_port.max_width.known ? std::to_string(report.upstream_port.max_width.value) : "unknown")
+        << " evidence " << evidence_label(report.upstream_port.width.known ? report.upstream_port.width.evidence : Evidence::Unknown);
+    if (!report.upstream_port.error.empty()) out << " error " << report.upstream_port.error;
+    out << "\n";
+    if (!report.port_note.empty()) out << report.port_note << "\n";
     out << report.note << "\n";
     return out.str();
 }

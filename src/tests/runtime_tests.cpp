@@ -16,6 +16,8 @@
 #include "../transport/probe.hpp"
 #include "../transport/window.hpp"
 #include "../transport/select.hpp"
+#include "../transport/identity.hpp"
+#include "../transport/summary.hpp"
 #include "../service/process.hpp"
 #ifdef _WIN32
 #include "../net/seal.hpp"
@@ -262,9 +264,69 @@ void test_service_and_passes() {
     const EngineAttempt failed = attempt_engine_pass(engine_list, engine_pass, engine, 0, true);
     expect(failed.admitted && failed.fell_back && !failed.remote_completed && engine_list.inflight() == 0 && engine.pending() == 0,
            "a failed engine pass falls back and leaves the queue");
+    const EngineAttempt failed_again = attempt_engine_pass(engine_list, engine_pass, engine, 0, true);
+    expect(!failed_again.admitted && !failed_again.fell_back && !failed_again.remote_completed, "the local fallback runs once");
     engine_pass.id = 8;
-    const EngineAttempt ran = attempt_engine_pass(engine_list, engine_pass, engine, 0, false);
-    expect(ran.admitted && ran.remote_completed && !ran.fell_back && engine_list.inflight() == 1, "an accepted engine pass stays in flight");
+    EngineAttempt ran = attempt_engine_pass(engine_list, engine_pass, engine, 0, false);
+    expect(ran.admitted && !ran.remote_completed && !ran.fell_back && engine_list.inflight() == 1, "admission is not completion");
+    const Frame held{8, 1000, 0};
+    expect(complete_engine_pass(engine_list, held, engine, 1, ran) && ran.remote_completed && engine_list.inflight() == 0,
+           "completion is a separate step");
+    expect(!complete_engine_pass(engine_list, held, engine, 1, ran), "completion does not run twice");
+
+    Scheduler order(2, 0);
+    for (int i = 0; i < 20; ++i) order.observe(100, 0, 0);
+    PassList queued;
+    Pass head = engine_pass;
+    head.id = 1;
+    head.deadline_ms = 1000;
+    head.uses = {{1, true}};
+    Pass later = head;
+    later.id = 2;
+    later.uses = {{2, true}};
+    expect(queued.admit(head, order, 0) && queued.admit(later, order, 0), "two passes are in flight");
+    expect(queued.fail(Frame{2, 1000, 0}, order), "a non-head failure leaves the earlier pass");
+    expect(!queued.fail(Frame{2, 1000, 0}, order), "a failed pass is not failed twice");
+    expect(queued.inflight() == 1 && order.pending() == 1, "presentation order keeps the earlier pass");
+    Pass reused = head;
+    reused.id = 4;
+    expect(!queued.admit(reused, order, 1), "the earlier pass still holds its hazard");
+    Pass freed = later;
+    freed.id = 3;
+    expect(queued.admit(freed, order, 1), "the failed pass released its hazard");
+    expect(queued.release(Frame{1, 1000, 0}, order, 1), "the earlier pass still presents first");
+    expect(!queued.release(Frame{2, 1000, 0}, order, 1), "the failed pass is not presented");
+    queued.reset_epoch(order);
+    expect(queued.inflight() == 0 && order.epoch() == 1 && order.pending() == 0, "an epoch reset clears in-flight hazards");
+    expect(!queued.fail(Frame{1, 1000, 0}, order), "an old frame cannot fail after the reset");
+    Pass fresh = head;
+    fresh.id = 5;
+    fresh.epoch = 1;
+    fresh.deadline_ms = 5000;
+    expect(queued.admit(fresh, order, 0), "the new epoch can admit");
+    expect(!queued.release(Frame{5, 5000, 0}, order, 1), "the old epoch does not complete the new pass");
+    expect(queued.release(Frame{5, 5000, 1}, order, 1), "the matching epoch completes");
+
+    ServiceQueue jobs(Budget{100, 1000});
+    expect(jobs.push(Task{JobClass::Inference, 1, 1, 20}) == AdmitCode::Ok, "an inference job is admitted");
+    Task running;
+    expect(jobs.next(running) == AdmitCode::Ok && running.id == 20, "the admitted job is the one that runs");
+    std::atomic<bool> cancel_job{false};
+    const ServiceJob mid = jobs.execute(running, 4, &cancel_job, [&](int step) {
+        if (step == 2) cancel_job.store(true);
+    });
+    expect(mid.admitted && mid.cancelled && !mid.completed && !mid.preempted && mid.finished == 2, "cancellation stops the running job");
+    ServiceQueue preempt(Budget{100, 1000});
+    expect(preempt.push(Task{JobClass::Inference, 1, 1, 30}) == AdmitCode::Ok, "queue the preempted job");
+    Task inference;
+    expect(preempt.next(inference) == AdmitCode::Ok, "take the inference job");
+    const ServiceJob stopped = preempt.execute(inference, 4, nullptr, [&](int step) {
+        if (step == 1) expect(preempt.push(Task{JobClass::Presentation, 1, 1, 31}) == AdmitCode::Ok, "presentation arrives during inference");
+    });
+    expect(stopped.admitted && stopped.preempted && !stopped.completed && !stopped.cancelled && stopped.finished == 1,
+           "presentation preempts the running inference");
+    Task presentation;
+    expect(preempt.next(presentation) == AdmitCode::Ok && presentation.id == 31, "the presentation still runs");
 }
 
 void test_orchestration() {
@@ -369,6 +431,20 @@ void test_orchestration() {
                    retained_graph.retained() == 0,
                "finished nodes do not accumulate");
     }
+    AsyncGraph closed(1, 2);
+    expect(!closed.submit(GraphNode{1, {}, WorkClass::Batch, true, false, 0}), "a completed node is not admitted");
+    expect(!closed.submit(GraphNode{2, {}, WorkClass::Batch, false, true, 0}), "a cancelled node is not admitted");
+    expect(closed.inflight() == 0 && closed.retained() == 0, "rejected nodes do not occupy the graph");
+    expect(closed.submit(GraphNode{3, {}, WorkClass::Batch, false, false, 0}) && closed.submit(GraphNode{4, {}, WorkClass::Batch, false, false, 0}),
+           "fresh nodes fill the bound");
+    expect(!closed.submit(GraphNode{5, {}, WorkClass::Batch, false, false, 0}), "capacity is exhausted");
+    expect(closed.complete(3) && closed.inflight() == 1 && closed.submit(GraphNode{5, {}, WorkClass::Batch, false, false, 0}),
+           "completion restores a slot");
+    AsyncGraph refs(1, 4);
+    expect(refs.submit(GraphNode{1, {}, WorkClass::Batch, false, false, 0}) && refs.submit(GraphNode{2, {1}, WorkClass::Batch, false, false, 0}),
+           "a dependent reference");
+    expect(refs.complete(1) && refs.retained() == 2 && refs.inflight() == 1, "a dependent keeps the finished node");
+    expect(refs.complete(2) && refs.retained() == 0 && refs.inflight() == 0, "both nodes leave after the dependent finishes");
 }
 
 void test_protocol() {
@@ -429,7 +505,31 @@ void test_protocol() {
            "a tampered seal is rejected");
     std::array<uint8_t, 32> zero{};
     expect(seal_buffer(zero.data(), zero.size(), body, sizeof(body), salt_a, counter_a, 0).empty(), "an all-zero key is not used");
+    std::remove("nonce-pair.bin");
+    NonceStore left;
+    NonceStore right;
+    expect(NonceStore::open("nonce-pair.bin", left) && NonceStore::open("nonce-pair.bin", right), "two stores share one file");
+    uint32_t pair_salt_a = 0, pair_salt_b = 0;
+    uint64_t pair_a = 0, pair_b = 0;
+    expect(left.issue(pair_salt_a, pair_a) && right.issue(pair_salt_b, pair_b), "both writers issue");
+    expect(pair_salt_a == pair_salt_b && pair_a != pair_b && pair_b == pair_a + 1, "two writers do not reuse a counter");
+    uint32_t thread_salt_a = 0, thread_salt_b = 0;
+    uint64_t thread_a = 0, thread_b = 0;
+    std::thread writer_a([&] { left.issue(thread_salt_a, thread_a); });
+    std::thread writer_b([&] { right.issue(thread_salt_b, thread_b); });
+    writer_a.join();
+    writer_b.join();
+    expect(thread_a != 0 && thread_b != 0 && thread_a != thread_b && thread_salt_a == thread_salt_b, "overlapping writers take distinct counters");
+    std::remove("replay-test.bin");
+    ReplayLog replay;
+    expect(ReplayLog::open("replay-test.bin", replay) && replay.accept(pair_salt_a, 5), "the first counter is stored");
+    expect(!replay.accept(pair_salt_a, 5) && !replay.accept(pair_salt_a, 4), "a replay and an older counter are rejected");
+    ReplayLog reopened;
+    expect(ReplayLog::open("replay-test.bin", reopened) && !reopened.accept(pair_salt_a, 5) && reopened.accept(pair_salt_a, 6),
+           "replay state survives a restart");
     std::remove("nonce-test.bin");
+    std::remove("nonce-pair.bin");
+    std::remove("replay-test.bin");
 #endif
 }
 
@@ -1168,6 +1268,45 @@ void test_link_regressions() {
            "a software ladder result is not a hardware measurement");
 }
 
+void test_identity_and_percentiles() {
+    std::vector<double> values;
+    for (int i = 1; i <= 100; ++i) values.push_back(i);
+    expect(std::fabs(percentile(values, 0.50) - 50.5) < 1e-9, "p50 of 1..100");
+    expect(std::fabs(percentile(values, 0.95) - 95.05) < 1e-9, "p95 of 1..100");
+    expect(std::fabs(percentile(values, 0.99) - 99.01) < 1e-9, "p99 of 1..100");
+    expect(std::fabs(interval_overlap_percent(0, 10, 5, 15) - 50.0) < 1e-9, "partial intervals overlap");
+    expect(interval_overlap_percent(0, 5, 5, 10) == 0, "serial intervals do not overlap");
+    expect(capture_worker_exception([] { throw std::runtime_error("copy failed"); }) == "copy failed",
+           "a worker exception is reported");
+    ListedAdapter amd{0, 0x1002, "0000:03:00.0", "amd-uuid", "AMD"};
+    ListedAdapter intel{0, 0x8086, "0000:00:02.0", "intel-uuid", "Intel"};
+    ListedAdapter nvidia{0, 0x10DE, "0000:01:00.0", "nvidia-uuid", "NVIDIA"};
+    auto order = [](std::vector<ListedAdapter> rows) {
+        for (int i = 0; i < static_cast<int>(rows.size()); ++i) rows[static_cast<size_t>(i)].index = i;
+        return rows;
+    };
+    const auto amd_first = order({amd, intel, nvidia});
+    const auto intel_first = order({intel, nvidia, amd});
+    const auto nvidia_first = order({nvidia, amd, intel});
+    const auto swapped = order({nvidia, intel, amd});
+    auto check = [&](const std::vector<ListedAdapter>& rows, const char* label) {
+        const int at = find_adapter(rows, "0000:01:00.0", "nvidia-uuid");
+        const ListedAdapter* found = at < 0 ? nullptr : adapter_at(rows, at);
+        expect(found && found->vendor == 0x10DE && found->pci == "0000:01:00.0" && found->uuid == "nvidia-uuid" && found->index == at, label);
+    };
+    check(amd_first, "AMD-first keeps the NVIDIA identity");
+    check(intel_first, "Intel-first keeps the NVIDIA identity");
+    check(nvidia_first, "NVIDIA-first keeps the NVIDIA identity");
+    check(swapped, "a reordered list keeps the NVIDIA identity");
+    expect(adapter_at(amd_first, 0)->vendor == 0x1002, "AMD-first index follows that list");
+    expect(adapter_at(intel_first, 0)->vendor == 0x8086, "Intel-first index follows that list");
+    expect(adapter_at(nvidia_first, 0)->vendor == 0x10DE, "NVIDIA-first index follows that list");
+    expect(adapter_at(amd_first, 2)->vendor == 0x10DE && adapter_at(nvidia_first, 2)->vendor == 0x8086,
+           "the same index is a different adapter after a reorder");
+    expect(find_adapter(amd_first, "0000:01:00.0", "wrong") < 0, "a UUID mismatch is not a match");
+    expect(adapter_at(amd_first, 9) == nullptr, "an index outside the list is absent");
+}
+
 int main() {
     try {
         test_policy_matches_python();
@@ -1191,6 +1330,7 @@ int main() {
         test_transport_probe();
         test_transport_choice();
         test_link_regressions();
+        test_identity_and_percentiles();
     } catch (const std::exception& ex) {
         std::cerr << "EXCEPTION " << ex.what() << "\n";
         return 1;

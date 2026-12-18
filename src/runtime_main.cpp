@@ -90,32 +90,37 @@ int main(int argc, char** argv) {
         if (hz && !pace) throw std::invalid_argument("--hz requires --pace");
         if ((source_set || destination_set) && !link) throw std::invalid_argument("--source and --destination require --link");
         if (link) {
-            const auto ids = opensli::vulkan_gpu_ids();
-            if (ids.empty() || source_index < 0 || source_index >= static_cast<int>(ids.size())) {
+            const auto listed = opensli::list_adapters();
+            if (listed.empty() || source_index < 0 || destination_index < 0 ||
+                source_index >= static_cast<int>(listed.size()) || destination_index >= static_cast<int>(listed.size())) {
                 std::cout << "link_error the requested source adapter is not in the Vulkan list\n";
                 return 1;
             }
-            const opensli::ExternalGpuId source_id = ids[static_cast<size_t>(source_index)];
-            const opensli::StockSnapshot stock = opensli::read_stock_nvidia(ids, "link-baseline.txt", source_index);
+            const opensli::ListedAdapter source = listed[static_cast<size_t>(source_index)];
+            const opensli::ListedAdapter destination = listed[static_cast<size_t>(destination_index)];
+            opensli::ExternalGpuId source_id;
+            source_id.pci = source.pci;
+            source_id.uuid_hex = source.uuid;
+            const opensli::StockSnapshot stock = opensli::read_stock_nvidia({source_id}, "link-baseline.txt", 0);
             std::cout << opensli::format_stock_snapshot(stock);
-            const opensli::LadderReport ladder = opensli::measure_staged_ladder(source_index, destination_index);
-            std::cout << opensli::format_ladder(ladder);
-            const opensli::OverlapReport overlap = opensli::measure_concurrent_copies(source_index);
-            std::cout << opensli::format_overlap(overlap);
-            const opensli::ClockReport clock = opensli::measure_clock(source_index);
-            std::cout << opensli::format_clock(clock);
-            opensli::LinkPhaseReport phases;
-            const bool identity = stock.error.empty() && stock.vulkan_matched && stock.pci == source_id.pci;
-            if (identity) {
-                phases = opensli::measure_link_phases(stock.pci, [&](std::atomic<bool>& run, std::atomic<bool>& ready) {
-                    opensli::keep_adapter_busy(source_id, run, ready);
-                });
-                std::cout << opensli::format_link_phases(phases);
-            } else if (stock.error.empty()) {
-                phases.error = "link measurement identity did not match the requested adapter";
-                std::cout << "phase_error " << phases.error << "\n";
+            const bool identity = stock.error.empty() && stock.vulkan_matched && stock.pci == source.pci;
+            if (!identity) {
+                if (stock.error.empty()) std::cout << "phase_error link measurement identity did not match the requested adapter\n";
+                return 1;
             }
-            if (!stock.error.empty() || !ladder.error.empty() || !phases.error.empty() || !overlap.error.empty() || !clock.error.empty()) return 1;
+            const opensli::LadderReport ladder = opensli::measure_staged_ladder(source, destination);
+            std::cout << opensli::format_ladder(ladder);
+            const opensli::PhaseReport transfer_phases = opensli::measure_transfer_phases(source);
+            std::cout << opensli::format_phases(transfer_phases);
+            const opensli::OverlapReport overlap = opensli::measure_concurrent_copies(source);
+            std::cout << opensli::format_overlap(overlap);
+            const opensli::ClockReport clock = opensli::measure_clock(source);
+            std::cout << opensli::format_clock(clock);
+            const opensli::LinkPhaseReport phases = opensli::measure_link_phases(stock.pci, [&](std::atomic<bool>& run, std::atomic<bool>& ready) {
+                opensli::keep_adapter_busy(source_id, run, ready);
+            });
+            std::cout << opensli::format_link_phases(phases);
+            if (!ladder.error.empty() || !transfer_phases.error.empty() || !phases.error.empty() || !overlap.error.empty() || !clock.error.empty()) return 1;
         }
         if (transport) {
             const opensli::TransportReport report = opensli::measure_transports(depth ? depth : 2);

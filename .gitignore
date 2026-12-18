@@ -20,5 +20,6 @@ third_party/Vulkan-Headers/include/vulkan/*.cppm
 link-baseline*.txt
 *-nonce.bin
 *-nonce.bin.tmp
+*-replay.bin
 *.dll
 *.so

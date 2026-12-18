@@ -1,6 +1,7 @@
 #include "paths.hpp"
 #include "../transport/copies.hpp"
 #include "../transport/probe.hpp"
+#include "../transport/summary.hpp"
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -193,26 +194,89 @@ std::string uuid_hex(const Adapter& adapter) {
     return out;
 }
 
-bool same_physical(const Adapter& left, const Adapter& right) {
-    if (left.pci != "unknown" && left.pci == right.pci) return true;
-    return uuid_hex(left) == uuid_hex(right);
+const Adapter* select_adapter(const std::vector<Adapter>& adapters, const ListedAdapter& id, std::string& error) {
+    if (id.pci.empty() || id.uuid.empty()) {
+        error = "the requested adapter identity was not supplied";
+        return nullptr;
+    }
+    for (const Adapter& adapter : adapters) {
+        if (adapter.pci == id.pci && uuid_hex(adapter) == id.uuid && adapter.prop.vendorID == id.vendor) return &adapter;
+    }
+    error = "the requested adapter identity was not in this enumeration";
+    return nullptr;
 }
 
-LadderReport measure_staged_ladder(int source_index, int destination_index) {
+bool calibrated_extension(const Adapter& adapter) {
+    uint32_t count = 0;
+    if (vkEnumerateDeviceExtensionProperties(adapter.handle, nullptr, &count, nullptr) != VK_SUCCESS) return false;
+    std::vector<VkExtensionProperties> extensions(count);
+    if (count && vkEnumerateDeviceExtensionProperties(adapter.handle, nullptr, &count, extensions.data()) != VK_SUCCESS) return false;
+    for (const auto& extension : extensions) {
+        if (std::strcmp(extension.extensionName, VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME) == 0) return true;
+    }
+    return false;
+}
+
+struct HostMap {
+    bool ok = false;
+    double period_ns = 0;
+    uint64_t device_tick = 0;
+    uint64_t host_tick = 0;
+    double host_ns_per_tick = 0;
+};
+
+bool calibrate_device(Device& device, HostMap& map) {
+    map = {};
+    map.period_ns = device.a.prop.limits.timestampPeriod;
+    if (!(map.period_ns > 0)) return false;
+    auto read_pair = reinterpret_cast<PFN_vkGetCalibratedTimestampsKHR>(vkGetDeviceProcAddr(device.d, "vkGetCalibratedTimestampsKHR"));
+    if (!read_pair) return false;
+#ifdef _WIN32
+    LARGE_INTEGER frequency{};
+    if (!QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0) return false;
+    map.host_ns_per_tick = 1e9 / static_cast<double>(frequency.QuadPart);
+    VkCalibratedTimestampInfoKHR infos[2]{};
+    infos[0].sType = VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR;
+    infos[0].timeDomain = VK_TIME_DOMAIN_DEVICE_KHR;
+    infos[1].sType = VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR;
+    infos[1].timeDomain = VK_TIME_DOMAIN_QUERY_PERFORMANCE_COUNTER_KHR;
+    uint64_t ticks[2]{};
+    uint64_t deviation = 0;
+    if (read_pair(device.d, 2, infos, ticks, &deviation) != VK_SUCCESS) return false;
+    map.device_tick = ticks[0];
+    map.host_tick = ticks[1];
+    map.ok = true;
+    return true;
+#else
+    (void)device;
+    return false;
+#endif
+}
+
+double host_ns(const HostMap& map, uint64_t tick) {
+    const double device_ns = static_cast<double>(static_cast<int64_t>(tick - map.device_tick)) * map.period_ns;
+    return static_cast<double>(map.host_tick) * map.host_ns_per_tick + device_ns;
+}
+
+LadderReport measure_staged_ladder(const ListedAdapter& source_id, const ListedAdapter& destination_id) {
     LadderReport report;
-    report.source_index = source_index;
-    report.destination_index = destination_index;
+    report.source_index = source_id.index;
+    report.destination_index = destination_id.index;
+    report.source_pci = source_id.pci;
+    report.destination_pci = destination_id.pci;
     try {
         Instance instance;
         auto adapters = enumerate(instance.i);
-        if (source_index < 0 || destination_index < 0 ||
-            source_index >= static_cast<int>(adapters.size()) || destination_index >= static_cast<int>(adapters.size())) {
-            throw std::runtime_error("staged ladder source or destination is outside the enumerated adapters");
+        const Adapter* source_adapter = select_adapter(adapters, source_id, report.error);
+        const Adapter* destination_adapter = source_adapter ? select_adapter(adapters, destination_id, report.error) : nullptr;
+        if (!source_adapter || !destination_adapter) {
+            if (report.error.empty()) report.error = "the requested adapter identity was not in this enumeration";
+            return report;
         }
-        report.same_adapter = same_physical(adapters[static_cast<size_t>(source_index)], adapters[static_cast<size_t>(destination_index)]);
+        report.same_adapter = source_id.pci == destination_id.pci && source_id.uuid == destination_id.uuid;
         const Pixels code = load_shader();
-        Device source(adapters[static_cast<size_t>(source_index)], 8192, 8192, 1);
-        Device destination(adapters[static_cast<size_t>(destination_index)], 8192, 8192, 1);
+        Device source(*source_adapter, 8192, 8192, 1);
+        Device destination(*destination_adapter, 8192, 8192, 1);
         source.init(code);
         destination.init(code);
         const uint64_t frames[] = {1280ull * 720 * 4, 1920ull * 1080 * 4, 2560ull * 1440 * 4, 3840ull * 2160 * 4};
@@ -256,14 +320,29 @@ LadderReport measure_staged_ladder(int source_index, int destination_index) {
     return report;
 }
 
+std::vector<ListedAdapter> list_adapters() {
+    std::vector<ListedAdapter> listed;
+    Instance instance;
+    const auto adapters = enumerate(instance.i);
+    for (int i = 0; i < static_cast<int>(adapters.size()); ++i) {
+        const Adapter& adapter = adapters[static_cast<size_t>(i)];
+        ListedAdapter row;
+        row.index = i;
+        row.vendor = adapter.prop.vendorID;
+        row.pci = adapter.pci;
+        row.uuid = uuid_hex(adapter);
+        row.name = adapter.name();
+        listed.push_back(row);
+    }
+    return listed;
+}
+
 std::vector<ExternalGpuId> vulkan_gpu_ids() {
     std::vector<ExternalGpuId> ids;
-    Instance instance;
-    for (const Adapter& adapter : enumerate(instance.i)) {
-        if (adapter.prop.vendorID != 0x10DEu) continue;
+    for (const ListedAdapter& row : list_adapters()) {
         ExternalGpuId id;
-        id.pci = adapter.pci;
-        id.uuid_hex = uuid_hex(adapter);
+        id.pci = row.pci;
+        id.uuid_hex = row.uuid;
         ids.push_back(id);
     }
     return ids;
@@ -275,7 +354,8 @@ void keep_adapter_busy(const ExternalGpuId& id, std::atomic<bool>& run, std::ato
         auto adapters = enumerate(instance.i);
         const Adapter* found = nullptr;
         for (const Adapter& adapter : adapters) {
-            if (adapter.pci == id.pci || uuid_hex(adapter) == id.uuid_hex) found = &adapter;
+            if (!id.pci.empty() && !id.uuid_hex.empty() && adapter.pci == id.pci && uuid_hex(adapter) == id.uuid_hex)
+                found = &adapter;
         }
         if (!found) return;
         Device device(*found, 640, 360, 1);
@@ -292,42 +372,99 @@ void keep_adapter_busy(const ExternalGpuId& id, std::atomic<bool>& run, std::ato
     }
 }
 
-OverlapReport measure_concurrent_copies(int adapter_index) {
+OverlapReport measure_concurrent_copies(const ListedAdapter& adapter_id) {
     OverlapReport report;
     report.peer = false;
     try {
         Instance instance;
         auto adapters = enumerate(instance.i);
-        if (adapter_index < 0 || adapter_index >= static_cast<int>(adapters.size())) {
-            throw std::runtime_error("concurrent copy adapter is outside the enumerated list");
-        }
-        const Adapter& adapter = adapters[static_cast<size_t>(adapter_index)];
+        const Adapter* selected = select_adapter(adapters, adapter_id, report.error);
+        if (!selected) return report;
+        const bool stamps_available = selected->timestampBits > 0 && calibrated_extension(*selected);
+        const char* extension = stamps_available ? VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME : nullptr;
         const Pixels code = load_shader();
-        Device forward_src(adapter, 256, 256, 1);
-        Device forward_dst(adapter, 256, 256, 1);
-        Device reverse_src(adapter, 256, 256, 1);
-        Device reverse_dst(adapter, 256, 256, 1);
-        forward_src.init(code);
-        forward_dst.init(code);
-        reverse_src.init(code);
-        reverse_dst.init(code);
+        Device forward_src(*selected, 256, 256, 1);
+        Device forward_dst(*selected, 256, 256, 1);
+        Device reverse_src(*selected, 256, 256, 1);
+        Device reverse_dst(*selected, 256, 256, 1);
+        forward_src.init(code, extension);
+        forward_dst.init(code, extension);
+        reverse_src.init(code, extension);
+        reverse_dst.init(code, extension);
         report.same_adapter = true;
         CopyProbe forward(forward_dst, forward_src, false, 1);
         CopyProbe reverse(reverse_dst, reverse_src, false, 1);
+        if (stamps_available) {
+            forward.enable_stamps();
+            reverse.enable_stamps();
+        }
+        HostMap forward_map;
+        HostMap reverse_map;
+        const bool mapped = stamps_available && calibrate_device(forward_dst, forward_map) && calibrate_device(reverse_dst, reverse_map);
         constexpr VkDeviceSize kBytes = 65536;
         forward.once(kBytes, 1);
         reverse.once(kBytes, 1);
         SplitSample forward_sample;
         SplitSample reverse_sample;
+        std::string forward_error;
+        std::string reverse_error;
         const auto origin = std::chrono::steady_clock::now();
-        std::thread forward_thread([&] { forward_sample = forward.once(kBytes, 2); });
-        std::thread reverse_thread([&] { reverse_sample = reverse.once(kBytes, 2); });
+        std::thread forward_thread([&] {
+            try {
+                forward_sample = forward.once(kBytes, 2);
+            } catch (const std::exception& ex) {
+                forward_error = ex.what();
+            } catch (...) {
+                forward_error = "unknown worker exception";
+            }
+        });
+        std::thread reverse_thread([&] {
+            try {
+                reverse_sample = reverse.once(kBytes, 2);
+            } catch (const std::exception& ex) {
+                reverse_error = ex.what();
+            } catch (...) {
+                reverse_error = "unknown worker exception";
+            }
+        });
         forward_thread.join();
         reverse_thread.join();
         report.wall_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - origin).count();
+        if (!forward_error.empty() || !reverse_error.empty()) {
+            report.error = forward_error.empty() ? reverse_error : forward_error;
+            report.integrity = false;
+            report.evidence = Evidence::Unknown;
+            report.note = "A worker thread exception was captured. The process was not terminated.";
+            return report;
+        }
         report.forward_ms = forward_sample.transfer_ms;
         report.reverse_ms = reverse_sample.transfer_ms;
         report.integrity = report.forward_ms > 0 && report.reverse_ms > 0 && report.wall_ms > 0;
+        uint64_t forward_begin = 0, forward_end = 0, reverse_begin = 0, reverse_end = 0;
+        if (mapped && forward.read_stamps(forward_begin, forward_end) && reverse.read_stamps(reverse_begin, reverse_end)) {
+            report.forward_begin_ns = host_ns(forward_map, forward_begin);
+            report.forward_end_ns = host_ns(forward_map, forward_end);
+            report.reverse_begin_ns = host_ns(reverse_map, reverse_begin);
+            report.reverse_end_ns = host_ns(reverse_map, reverse_end);
+            report.overlap_percent = interval_overlap_percent(report.forward_begin_ns, report.forward_end_ns,
+                                                              report.reverse_begin_ns, report.reverse_end_ns);
+            const auto serial_origin = std::chrono::steady_clock::now();
+            forward.once(kBytes, 3);
+            if (!forward.read_stamps(forward_begin, forward_end)) throw std::runtime_error("serialized timestamps were not read");
+            const double serial_forward_begin = host_ns(forward_map, forward_begin);
+            const double serial_forward_end = host_ns(forward_map, forward_end);
+            reverse.once(kBytes, 4);
+            if (!reverse.read_stamps(reverse_begin, reverse_end)) throw std::runtime_error("serialized timestamps were not read");
+            const double serial_reverse_begin = host_ns(reverse_map, reverse_begin);
+            const double serial_reverse_end = host_ns(reverse_map, reverse_end);
+            report.serial_wall_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - serial_origin).count();
+            report.serial_overlap_percent = interval_overlap_percent(serial_forward_begin, serial_forward_end,
+                                                                     serial_reverse_begin, serial_reverse_end);
+            report.note = "Overlap is the intersection of destination-upload timestamp intervals on the host clock. "
+                          "The serial run executes the same two copies one after the other. This is not peer DMA.";
+        } else {
+            report.note = "Timestamp intervals were not converted. No overlap percentage was invented.";
+        }
         report.evidence = report.integrity ? Evidence::HardwareTested : Evidence::Unknown;
     } catch (const std::exception& ex) {
         report.error = ex.what();
@@ -344,22 +481,92 @@ std::string format_overlap(const OverlapReport& report) {
         << " peer " << (report.peer ? "yes" : "no")
         << " integrity " << (report.integrity ? "yes" : "no")
         << " wall_ms " << report.wall_ms
+        << " serial_wall_ms " << report.serial_wall_ms
         << " forward_ms " << report.forward_ms
         << " reverse_ms " << report.reverse_ms
+        << " overlap_percent " << report.overlap_percent
+        << " serial_overlap_percent " << report.serial_overlap_percent
         << " evidence " << evidence_label(report.evidence)
-        << " staged copies on one adapter; not a peer result\n";
+        << " " << report.note << "\n";
     return out.str();
 }
 
-ClockReport measure_clock(int adapter_index) {
+PhaseReport measure_transfer_phases(const ListedAdapter& adapter_id) {
+    PhaseReport report;
+    report.pci = adapter_id.pci;
+    try {
+        Instance instance;
+        auto adapters = enumerate(instance.i);
+        const Adapter* selected = select_adapter(adapters, adapter_id, report.error);
+        if (!selected) return report;
+        const Pixels code = load_shader();
+        Device source(*selected, 256, 256, 1);
+        Device destination(*selected, 256, 256, 1);
+        source.init(code);
+        destination.init(code);
+        report.same_adapter = true;
+        CopyProbe probe(destination, source, false, 1);
+        const PhaseTiming timing = probe.run_phases(65536, 100);
+        report.samples = timing.samples;
+        report.parts_sum = timing.parts_sum;
+        report.readback_p50 = timing.readback_p50;
+        report.readback_p95 = timing.readback_p95;
+        report.readback_p99 = timing.readback_p99;
+        report.copy_p50 = timing.copy_p50;
+        report.copy_p95 = timing.copy_p95;
+        report.copy_p99 = timing.copy_p99;
+        report.upload_p50 = timing.upload_p50;
+        report.upload_p95 = timing.upload_p95;
+        report.upload_p99 = timing.upload_p99;
+        report.transfer_p50 = timing.transfer_p50;
+        report.transfer_p95 = timing.transfer_p95;
+        report.transfer_p99 = timing.transfer_p99;
+        report.validation_p50 = timing.validation_p50;
+        report.validation_p95 = timing.validation_p95;
+        report.validation_p99 = timing.validation_p99;
+        const bool ordered = timing.readback_p50 <= timing.readback_p95 && timing.readback_p95 <= timing.readback_p99 &&
+                             timing.copy_p50 <= timing.copy_p95 && timing.copy_p95 <= timing.copy_p99 &&
+                             timing.upload_p50 <= timing.upload_p95 && timing.upload_p95 <= timing.upload_p99 &&
+                             timing.transfer_p50 <= timing.transfer_p95 && timing.transfer_p95 <= timing.transfer_p99 &&
+                             timing.validation_p50 <= timing.validation_p95 && timing.validation_p95 <= timing.validation_p99;
+        report.evidence = timing.ok && timing.parts_sum && timing.samples >= 100 && ordered && timing.transfer_p50 > 0 &&
+                                  timing.validation_p50 > 0
+                              ? Evidence::HardwareTested
+                              : Evidence::Unknown;
+        if (report.evidence != Evidence::HardwareTested) report.error = "phase timing did not meet the sample contract";
+    } catch (const std::exception& ex) {
+        report.error = ex.what();
+        report.evidence = Evidence::Unknown;
+    }
+    return report;
+}
+
+std::string format_phases(const PhaseReport& report) {
+    std::ostringstream out;
+    if (!report.error.empty()) out << "phase_timing_error " << report.error << "\n";
+    out << "phase_timing samples " << report.samples
+        << " pci " << report.pci
+        << " same_adapter " << (report.same_adapter ? "yes" : "no")
+        << " parts_sum " << (report.parts_sum ? "yes" : "no")
+        << " readback_p50 " << report.readback_p50 << " readback_p95 " << report.readback_p95 << " readback_p99 " << report.readback_p99
+        << " copy_p50 " << report.copy_p50 << " copy_p95 " << report.copy_p95 << " copy_p99 " << report.copy_p99
+        << " upload_p50 " << report.upload_p50 << " upload_p95 " << report.upload_p95 << " upload_p99 " << report.upload_p99
+        << " transfer_p50 " << report.transfer_p50 << " transfer_p95 " << report.transfer_p95 << " transfer_p99 " << report.transfer_p99
+        << " validation_p50 " << report.validation_p50 << " validation_p95 " << report.validation_p95
+        << " validation_p99 " << report.validation_p99
+        << " evidence " << evidence_label(report.evidence)
+        << " pattern fill excluded; 65536-byte same-adapter staged copy\n";
+    return out.str();
+}
+
+ClockReport measure_clock(const ListedAdapter& adapter_id) {
     ClockReport report;
     try {
         Instance instance;
         auto adapters = enumerate(instance.i);
-        if (adapter_index < 0 || adapter_index >= static_cast<int>(adapters.size())) {
-            throw std::runtime_error("clock adapter is outside the enumerated list");
-        }
-        const Adapter& adapter = adapters[static_cast<size_t>(adapter_index)];
+        const Adapter* selected = select_adapter(adapters, adapter_id, report.error);
+        if (!selected) return report;
+        const Adapter& adapter = *selected;
         report.period_ns = adapter.prop.limits.timestampPeriod;
         uint32_t count = 0;
         if (vkEnumerateDeviceExtensionProperties(adapter.handle, nullptr, &count, nullptr) != VK_SUCCESS) {
@@ -434,7 +641,7 @@ std::string format_ladder(const LadderReport& report) {
     if (!report.error.empty()) out << "ladder_error " << report.error << "\n";
     out << "ladder source " << report.source_index << " destination " << report.destination_index
         << " same_adapter " << (report.same_adapter ? "yes" : "no")
-        << " peer no transfer_ms excludes pattern fill and tail clear; end_ms includes validation\n";
+        << " peer no transfer_ms is readback plus host copy plus upload; pattern fill and tail clear are excluded; validation is separate\n";
     for (const auto& row : report.rows) {
         out << (row.frame_payload ? "frame" : "staged") << " bytes " << row.bytes
             << " direction " << (row.a_to_b ? "a-to-b" : "b-to-a")

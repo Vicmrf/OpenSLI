@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Time source readback, host copy, destination upload, and validation separately, and report timestamp overlap instead of inferring it from wall time. A non-head pass failure releases its hazard once. One adapter list is shared by discovery and measurement.
+- Lock the nonce file across writers and persist the replay high-water mark. Cancel a running service job when presentation is queued. Read the GPU endpoint link property under load without changing firmware.
 - Keep the Windows clock header out of the Linux transport build.
 - Keep AES-GCM nonces unique across retries and restarts, and fail closed when key derivation fails. Scale only GPU execution in placement. Refuse blocked, cyclic, or out-of-range graph work.
 - Stress the requested adapter during `--link`, and cross-check PCIe generation, width, and utilization with `nvidia-smi --query-gpu` under load. Leave pattern fill and tail clearing outside transfer-only timing.

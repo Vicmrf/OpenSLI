@@ -1,6 +1,7 @@
 #pragma once
 #include "present.hpp"
 #include "../runtime/scene.hpp"
+#include "../transport/identity.hpp"
 #include "../transport/link.hpp"
 #include "../transport/stock_nvidia.hpp"
 #include <atomic>
@@ -74,22 +75,46 @@ struct LadderReport {
     bool same_adapter = true;
     int source_index = 0;
     int destination_index = 0;
+    std::string source_pci;
+    std::string destination_pci;
     std::vector<LadderRow> rows;
 };
 
-// Staged copies between the selected adapters. Same index keeps the same-adapter test.
+// Staged copies between the selected adapters. Identity is PCI plus UUID, not a second vendor filter.
 // This is not a peer or USB4 measurement.
-LadderReport measure_staged_ladder(int source_index = 0, int destination_index = 0);
+LadderReport measure_staged_ladder(const ListedAdapter& source, const ListedAdapter& destination);
 std::string format_ladder(const LadderReport& report);
 
 struct OverlapReport {
     std::string error;
+    std::string note;
     bool same_adapter = false;
     bool peer = false;
     bool integrity = false;
     double wall_ms = 0;
+    double serial_wall_ms = 0;
     double forward_ms = 0;
     double reverse_ms = 0;
+    double forward_begin_ns = 0;
+    double forward_end_ns = 0;
+    double reverse_begin_ns = 0;
+    double reverse_end_ns = 0;
+    double overlap_percent = -1;
+    double serial_overlap_percent = -1;
+    Evidence evidence = Evidence::Unknown;
+};
+
+struct PhaseReport {
+    std::string error;
+    std::string pci;
+    bool same_adapter = false;
+    bool parts_sum = false;
+    int samples = 0;
+    double readback_p50 = 0, readback_p95 = 0, readback_p99 = 0;
+    double copy_p50 = 0, copy_p95 = 0, copy_p99 = 0;
+    double upload_p50 = 0, upload_p95 = 0, upload_p99 = 0;
+    double transfer_p50 = 0, transfer_p95 = 0, transfer_p99 = 0;
+    double validation_p50 = 0, validation_p95 = 0, validation_p99 = 0;
     Evidence evidence = Evidence::Unknown;
 };
 
@@ -103,12 +128,17 @@ struct ClockReport {
     uint64_t max_deviation_ns = 0;
 };
 
-// Two staged copies on one physical adapter. This does not establish peer DMA.
-OverlapReport measure_concurrent_copies(int adapter_index);
+// Two staged copies on one physical adapter. Overlap comes from timestamp intervals.
+// This does not establish peer DMA.
+OverlapReport measure_concurrent_copies(const ListedAdapter& adapter);
 std::string format_overlap(const OverlapReport& report);
+// One hundred staged samples with separate phase percentiles. Pattern fill is excluded.
+PhaseReport measure_transfer_phases(const ListedAdapter& adapter);
+std::string format_phases(const PhaseReport& report);
 // Back-to-back calibrated device and host timestamps, when the device advertises them.
-ClockReport measure_clock(int adapter_index);
+ClockReport measure_clock(const ListedAdapter& adapter);
 std::string format_clock(const ClockReport& report);
+std::vector<ListedAdapter> list_adapters();
 std::vector<ExternalGpuId> vulkan_gpu_ids();
 void keep_adapter_busy(const ExternalGpuId& id, std::atomic<bool>& run, std::atomic<bool>& ready);
 std::vector<uint32_t> render_primary_frame(uint32_t width, uint32_t height);

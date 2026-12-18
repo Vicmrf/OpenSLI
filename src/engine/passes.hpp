@@ -56,12 +56,30 @@ public:
 
     int inflight() const { return static_cast<int>(inflight_.size()); }
 
-    // A failed remote pass leaves the scheduler queue and is not a remote success.
-    bool abandon(const Frame& frame, Scheduler& scheduler, double now_ms) {
-        if (inflight_.empty() || !(inflight_.front().frame == frame)) return false;
-        scheduler.complete(frame, now_ms);
-        inflight_.erase(inflight_.begin());
+    // A failed pass in any queue position releases its hazards and is not a completion.
+    // A second call for the same frame returns false so the local fallback runs once.
+    bool fail(const Frame& frame, Scheduler& scheduler) {
+        if (was_failed(frame)) return false;
+        auto it = inflight_.begin();
+        for (; it != inflight_.end(); ++it) {
+            if (it->frame == frame) break;
+        }
+        if (it == inflight_.end()) return false;
+        if (!scheduler.drop(frame)) return false;
+        inflight_.erase(it);
+        failed_.push_back(frame);
         return true;
+    }
+
+    bool was_failed(const Frame& frame) const {
+        for (const auto& item : failed_) if (item == frame) return true;
+        return false;
+    }
+
+    void reset_epoch(Scheduler& scheduler) {
+        scheduler.invalidate_history();
+        inflight_.clear();
+        failed_.clear();
     }
 
 private:
@@ -82,6 +100,7 @@ private:
     }
 
     std::vector<Inflight> inflight_;
+    std::vector<Frame> failed_;
 };
 
 struct EngineAttempt {
@@ -92,19 +111,25 @@ struct EngineAttempt {
 
 inline EngineAttempt attempt_engine_pass(PassList& passes, const Pass& pass, Scheduler& scheduler, double now_ms, bool remote_failed) {
     EngineAttempt attempt;
+    const Frame frame{pass.id, pass.deadline_ms, pass.epoch};
     if (!passes.admit(pass, scheduler, now_ms)) {
-        attempt.fell_back = pass.local_fallback;
+        attempt.fell_back = pass.local_fallback && !passes.was_failed(frame);
         return attempt;
     }
     attempt.admitted = true;
-    const Frame frame{pass.id, pass.deadline_ms, pass.epoch};
     if (remote_failed) {
-        attempt.fell_back = passes.abandon(frame, scheduler, now_ms);
-        attempt.remote_completed = false;
+        attempt.fell_back = passes.fail(frame, scheduler);
         return attempt;
     }
-    attempt.remote_completed = true;
     return attempt;
+}
+
+// Completion is a separate step from admission. A pass that was not admitted, or that already fell back, stays incomplete.
+inline bool complete_engine_pass(PassList& passes, const Frame& frame, Scheduler& scheduler, double now_ms, EngineAttempt& attempt) {
+    if (!attempt.admitted || attempt.fell_back || attempt.remote_completed) return false;
+    if (!passes.release(frame, scheduler, now_ms)) return false;
+    attempt.remote_completed = true;
+    return true;
 }
 
 }  // namespace opensli

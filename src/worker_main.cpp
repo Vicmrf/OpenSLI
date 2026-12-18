@@ -64,7 +64,8 @@ int main(int argc, char** argv) {
         if (!opensli::token_key(token.data(), token.size(), key)) throw std::runtime_error("key derivation failed");
         opensli::NonceStore nonces;
         if (!opensli::NonceStore::open("worker-nonce.bin", nonces)) throw std::runtime_error("nonce store failed");
-        opensli::SeenNonces seen;
+        opensli::ReplayLog seen;
+        if (!opensli::ReplayLog::open("worker-replay.bin", seen)) throw std::runtime_error("replay log failed");
         Instance instance;
         auto adapters = enumerate(instance.i);
         if (adapters.empty()) throw std::runtime_error("no Vulkan device");

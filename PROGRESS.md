@@ -4,7 +4,31 @@ Branch: `develop/presentation-runtime`. Do not merge to `main` or tag v1.0 from 
 
 ## Current work
 
-Follow [the roadmap](ROADMAP.md). Stock NVIDIA stays the default backend. The link runs below are one RTX 5090. They are not a second-GPU, peer, or USB4 result. Loopback workers seal with AES-GCM and a persisted nonce counter. Non-loopback stays disabled. Helper post, a second display, and peer DMA still require physical validation.
+Follow [the roadmap](ROADMAP.md). Stock NVIDIA stays the default backend. The link runs below are one RTX 5090. They are not a second-GPU, peer, or USB4 result. Loopback workers seal with AES-GCM. The nonce file is locked across writers, and the replay high-water mark is stored before a request is accepted. Non-loopback stays disabled. Helper post, a second display, and peer DMA still require physical validation.
+
+## Phase clocks, overlap, and the upstream bridge
+
+Date: 17 December 2026. `GpuTests` passed. No firmware, driver, or security setting was changed. This is one RTX 5090 at `0000:01:00.0`.
+
+The staged copy now times five intervals and leaves pattern fill and tail clearing outside all of them. One hundred samples of a 65536-byte same-adapter copy, after two warmups:
+
+| Phase | p50 (ms) | p95 (ms) | p99 (ms) |
+| --- | --- | --- | --- |
+| Source readback | 0.8354 | 1.76799 | 2.31476 |
+| Host copy | 0.0024 | 0.004405 | 0.005127 |
+| Destination upload | 0.86295 | 1.36084 | 1.89661 |
+| Transfer sum | 1.57555 | 2.64317 | 3.38549 |
+| Validation readback | 0.80175 | 1.53508 | 4.17139 |
+
+Each sample's transfer equals the sum of the first three phases. This is a different instrument from the fill-included table and from the later fill-excluded table below. The 26-row ladder still runs at three samples, and its transfer time now includes the source readback, so those rows are not comparable to either earlier table.
+
+Two staged copies were submitted together on this adapter and compared with the same two copies run one after the other. Destination-upload timestamp intervals overlapped 0%. The serialized run also overlapped 0%. Concurrent wall time was 3.7833 ms and serial wall time was 8.0994 ms. The shorter wall time is not an overlapping GPU interval. Peer DMA was not used.
+
+During an orbit load, `nvidia-smi -q` and `--query-gpu` read generation 5 and width 2 at idle, under load, and after load. The load rows were `2026/12/17 19:23:20.119` at 94% utilization and `2026/12/17 19:23:20.450` at 93%. The GPU endpoint's Windows PCI property agreed: speed code 5, width 2, maximum width 16. The immediate parent and the next bridges did not expose that property, so no upstream width was invented. This is not a USB4 attribution.
+
+A failed in-flight pass that is not the queue head releases its hazard, falls back once, and does not present ahead of the earlier pass. Admission and completion are separate. The async graph rejects a node that arrives already completed or cancelled. An admitted inference job stops when its cancel flag is set or when a presentation task is queued; the stopped job is not a success. Those checks are CPU tests.
+
+The moving-scene run in this same `GpuTests` process kept identity and order at both deadlines and predicted fallback for all 20 processed frames. That is a deadline result on one adapter, not a speedup, and it does not replace the earlier run that processed frames on time.
 
 ## Link identity and split timing
 

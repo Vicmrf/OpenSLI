@@ -2,6 +2,7 @@
 #include "link.hpp"
 #include <atomic>
 #include <chrono>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -91,14 +92,32 @@ struct LinkSample {
     bool matches_query = false;
 };
 
+// Windows PCI device property for one node. A missing property stays unknown.
+struct PortLink {
+    std::string role;
+    std::string error;
+    StockField speed;
+    StockField width;
+    StockField max_speed;
+    StockField max_width;
+    int generation = 0;
+};
+
 struct LinkPhaseReport {
     LinkReading idle;
     LinkReading during;
     LinkReading after;
     std::vector<LinkSample> load_checks;
+    PortLink gpu_port;
+    PortLink parent_port;
+    PortLink upstream_port;
+    int upstream_hops = 0;
+    std::string port_note;
     std::string note;
     std::string error;
 };
+
+void read_upstream_link(const std::string& pci, PortLink& gpu, PortLink& parent, PortLink& upstream, int& hops);
 
 StockSnapshot read_stock_nvidia(const std::vector<ExternalGpuId>& vulkan, const std::string& baseline_path = {}, int prefer = 0);
 LinkSample read_link_sample(const std::string& pci);
@@ -130,6 +149,39 @@ inline std::string explain_link_phases(const LinkReading& idle, const LinkReadin
     return "Idle, loaded, and post-load widths were read. No firmware was changed.";
 }
 
+inline std::string explain_upstream(const PortLink& gpu, const PortLink& parent, const PortLink& upstream, int hops, const LinkReading& during) {
+    std::ostringstream out;
+    out << "Windows PCI properties were read while the GPU was busy.";
+    if (gpu.width.known) {
+        out << " GPU endpoint speed code " << gpu.speed.value;
+        if (gpu.generation > 0) out << " gen " << gpu.generation;
+        out << " width " << gpu.width.value << ".";
+    } else {
+        out << " GPU endpoint link width was not reported.";
+    }
+    if (parent.width.known) {
+        out << " Immediate parent speed code " << parent.speed.value;
+        if (parent.generation > 0) out << " gen " << parent.generation;
+        out << " width " << parent.width.value << ".";
+    } else {
+        out << " Immediate parent link width was not reported.";
+    }
+    if (upstream.width.known) {
+        out << " Upstream hop " << hops << " speed code " << upstream.speed.value;
+        if (upstream.generation > 0) out << " gen " << upstream.generation;
+        out << " width " << upstream.width.value << ".";
+        if (during.width_current.known && gpu.width.known && upstream.width.value == gpu.width.value &&
+            during.width_current.value == gpu.width.value)
+            out << " The GPU endpoint, upstream bridge, and nvidia-smi width agree.";
+        else if (during.width_current.known)
+            out << " The upstream width and the GPU width are both kept.";
+    } else {
+        out << " No upstream bridge reported a link width.";
+    }
+    out << " No firmware, driver, or security setting was changed. This is not a USB4 attribution.";
+    return out.str();
+}
+
 // `busy` is called on a side thread and must keep the selected GPU submitted
 // until `run` becomes false. It sets `ready` after the first submission.
 template <typename Busy>
@@ -151,6 +203,7 @@ LinkPhaseReport measure_link_phases(const std::string& pci, Busy&& busy) {
         return report;
     }
     report.during = read_nvidia_link(pci);
+    read_upstream_link(pci, report.gpu_port, report.parent_port, report.upstream_port, report.upstream_hops);
     report.load_checks.push_back(read_link_sample(pci));
     std::this_thread::sleep_for(std::chrono::milliseconds(250));
     report.load_checks.push_back(read_link_sample(pci));
@@ -167,6 +220,7 @@ LinkPhaseReport measure_link_phases(const std::string& pci, Busy&& busy) {
     std::this_thread::sleep_for(std::chrono::seconds(1));
     report.after = read_nvidia_link(pci);
     report.note = explain_link_phases(report.idle, report.during, report.after);
+    report.port_note = explain_upstream(report.gpu_port, report.parent_port, report.upstream_port, report.upstream_hops, report.during);
     report.note += matched ? " The query-gpu generation and width matched nvidia-smi -q during load."
                            : " A query-gpu load sample did not match nvidia-smi -q. Both readings are reported. No firmware was changed.";
     if (!report.idle.gen_current.known || !report.during.gen_current.known || !report.after.gen_current.known) {

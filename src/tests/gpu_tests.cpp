@@ -149,8 +149,13 @@ int main() {
             ++failures;
         }
         std::remove("link-baseline-gpu.txt");
-        const auto ids = opensli::vulkan_gpu_ids();
-        const opensli::StockSnapshot stock = opensli::read_stock_nvidia(ids, "link-baseline-gpu.txt");
+        const auto listed = opensli::list_adapters();
+        opensli::ExternalGpuId selected_id;
+        if (!listed.empty()) {
+            selected_id.pci = listed.front().pci;
+            selected_id.uuid_hex = listed.front().uuid;
+        }
+        const opensli::StockSnapshot stock = opensli::read_stock_nvidia(listed.empty() ? std::vector<opensli::ExternalGpuId>{} : std::vector<opensli::ExternalGpuId>{selected_id}, "link-baseline-gpu.txt");
         std::cout << opensli::format_stock_snapshot(stock);
         opensli::InflightCopy live;
         live.begin();
@@ -167,13 +172,14 @@ int main() {
             stock.resizable_bar.known || stock.usb4_evidence != opensli::Evidence::Detected || !stock.usb4_controller ||
             stock.gpu_on_usb4 || stock.route != opensli::PhysicalRoute::Internal ||
             stock.route_evidence != opensli::Evidence::Detected || stock.degraded_since_baseline ||
-            !link_ok || stock.replaced || false_loss || live.failed || ids.empty()) {
+            !link_ok || stock.replaced || false_loss || live.failed || listed.empty()) {
             ++failures;
         }
-        if (ids.empty() || stock.pci != ids.front().pci) ++failures;
+        if (listed.empty() || stock.pci != listed.front().pci) ++failures;
         else {
+            const opensli::ListedAdapter selected = listed.front();
             const opensli::LinkPhaseReport phases = opensli::measure_link_phases(stock.pci, [&](std::atomic<bool>& run, std::atomic<bool>& ready) {
-                opensli::keep_adapter_busy(ids.front(), run, ready);
+                opensli::keep_adapter_busy(selected_id, run, ready);
             });
             std::cout << opensli::format_link_phases(phases);
             const auto phase_ok = [](const opensli::LinkReading& reading) {
@@ -196,26 +202,49 @@ int main() {
                           sample.width_current.value <= sample.width_max.value;
             }
             if (!phases.error.empty() || !phase_ok(phases.idle) || !phase_ok(phases.during) || !phase_ok(phases.after) || !queries) ++failures;
-            const opensli::OverlapReport overlap = opensli::measure_concurrent_copies(0);
+            if (phases.gpu_port.role != "gpu" || phases.parent_port.role != "parent" || phases.port_note.empty()) ++failures;
+            if (phases.gpu_port.error.empty() &&
+                (!phases.gpu_port.width.known || phases.gpu_port.width.evidence != opensli::Evidence::Detected ||
+                 phases.gpu_port.width.value < 1 || phases.gpu_port.generation < 1)) ++failures;
+            if (phases.parent_port.error.empty() && (!phases.parent_port.width.known || phases.parent_port.width.value < 1)) ++failures;
+            if (phases.upstream_port.role != "upstream") ++failures;
+            if (phases.upstream_port.error.empty() &&
+                (phases.upstream_hops < 1 || !phases.upstream_port.width.known || phases.upstream_port.width.value < 1 ||
+                 phases.upstream_port.width.evidence != opensli::Evidence::Detected)) ++failures;
+            const opensli::OverlapReport overlap = opensli::measure_concurrent_copies(selected);
             std::cout << opensli::format_overlap(overlap);
-            const opensli::ClockReport clock = opensli::measure_clock(0);
+            const opensli::ClockReport clock = opensli::measure_clock(selected);
             std::cout << opensli::format_clock(clock);
+            const opensli::PhaseReport transfer_phases = opensli::measure_transfer_phases(selected);
+            std::cout << opensli::format_phases(transfer_phases);
             if (!overlap.error.empty() || !overlap.integrity || overlap.peer || !overlap.same_adapter ||
-                overlap.evidence != opensli::Evidence::HardwareTested) ++failures;
+                overlap.evidence != opensli::Evidence::HardwareTested || overlap.overlap_percent < 0 ||
+                overlap.serial_overlap_percent < 0 || !(overlap.serial_wall_ms > 0) ||
+                !(overlap.forward_end_ns > overlap.forward_begin_ns) || !(overlap.reverse_end_ns > overlap.reverse_begin_ns)) ++failures;
             if (!clock.error.empty() || !(clock.period_ns > 0)) ++failures;
             if (clock.supported && (clock.device_delta_ns < 0 || clock.host_delta_ns < 0)) ++failures;
             if (!clock.supported && clock.note.empty()) ++failures;
-        }
-        const opensli::LadderReport ladder = opensli::measure_staged_ladder(0, 0);
-        std::cout << opensli::format_ladder(ladder);
-        if (!ladder.error.empty() || !ladder.same_adapter || ladder.source_index != 0 || ladder.destination_index != 0 ||
-            ladder.rows.size() != 26) ++failures;
-        for (const auto& row : ladder.rows) {
-            if (!row.integrity || !row.has_time || row.peer || !row.same_adapter || row.samples != 3 ||
-                row.evidence != opensli::Evidence::HardwareTested || !(row.median_ms > 0 && row.median_ms <= row.p95_ms &&
-                                                                        row.p95_ms <= row.p99_ms) ||
-                row.end_median_ms < row.median_ms) {
-                ++failures;
+            auto ordered = [](double p50, double p95, double p99) { return p50 > 0 && p50 <= p95 && p95 <= p99; };
+            if (!transfer_phases.error.empty() || transfer_phases.samples < 100 || !transfer_phases.parts_sum ||
+                transfer_phases.pci != selected.pci || !transfer_phases.same_adapter ||
+                transfer_phases.evidence != opensli::Evidence::HardwareTested ||
+                !ordered(transfer_phases.readback_p50, transfer_phases.readback_p95, transfer_phases.readback_p99) ||
+                !ordered(transfer_phases.copy_p50, transfer_phases.copy_p95, transfer_phases.copy_p99) ||
+                !ordered(transfer_phases.upload_p50, transfer_phases.upload_p95, transfer_phases.upload_p99) ||
+                !ordered(transfer_phases.transfer_p50, transfer_phases.transfer_p95, transfer_phases.transfer_p99) ||
+                !ordered(transfer_phases.validation_p50, transfer_phases.validation_p95, transfer_phases.validation_p99)) ++failures;
+            const opensli::LadderReport ladder = opensli::measure_staged_ladder(selected, selected);
+            std::cout << opensli::format_ladder(ladder);
+            if (!ladder.error.empty() || !ladder.same_adapter || ladder.source_index != selected.index ||
+                ladder.destination_index != selected.index || ladder.source_pci != selected.pci ||
+                ladder.destination_pci != selected.pci || ladder.rows.size() != 26) ++failures;
+            for (const auto& row : ladder.rows) {
+                if (!row.integrity || !row.has_time || row.peer || !row.same_adapter || row.samples != 3 ||
+                    row.evidence != opensli::Evidence::HardwareTested || !(row.median_ms > 0 && row.median_ms <= row.p95_ms &&
+                                                                            row.p95_ms <= row.p99_ms) ||
+                    row.end_median_ms < row.median_ms) {
+                    ++failures;
+                }
             }
         }
     } catch (const std::exception& ex) {

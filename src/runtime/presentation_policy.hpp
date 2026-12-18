@@ -82,6 +82,18 @@ public:
         return std::isfinite(now_ms) && now_ms <= frame.deadline_ms && frame.epoch == epoch_;
     }
 
+    // Removes one pending frame in any position. This is not a completion and does not reorder the rest.
+    bool drop(const Frame& frame) {
+        if (frame.epoch != epoch_) return false;
+        for (auto it = pending_.begin(); it != pending_.end(); ++it) {
+            if (*it == frame) {
+                pending_.erase(it);
+                return true;
+            }
+        }
+        return false;
+    }
+
     int epoch() const { return epoch_; }
     int pending() const { return static_cast<int>(pending_.size()); }
 

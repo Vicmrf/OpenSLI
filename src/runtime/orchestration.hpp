@@ -307,6 +307,7 @@ public:
     }
 
     bool submit(GraphNode node) {
+        if (node.done || node.cancelled) return false;
         reclaim();
         if (inflight_ >= bound_ || static_cast<int>(nodes_.size()) >= bound_) return false;
         if (node.queue < 0 || node.queue >= queues_) return false;

@@ -15,6 +15,7 @@ class CopyEndpoint {
 
 public:
     Buffer local{}, stage{}, upload{};
+    VkQueryPool stamps = VK_NULL_HANDLE;
     explicit CopyEndpoint(Device& d) : device(d) {}
     CopyEndpoint(const CopyEndpoint&) = delete;
     void init(bool need_stage) {
@@ -50,10 +51,34 @@ public:
         VK(vkWaitForFences(device.d, 1, &fence, VK_TRUE, 30000000000ull));
         pending = false;
     }
+    void enable_stamps() {
+        if (stamps) return;
+        if (!device.a.timestampBits) throw runtime_error("the queue has no timestamps");
+        VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        info.queryCount = 2;
+        VK(vkCreateQueryPool(device.d, &info, nullptr, &stamps));
+    }
+    void mark(VkCommandBuffer command, uint32_t query) {
+        if (!stamps) return;
+        if (query == 0) vkCmdResetQueryPool(command, stamps, 0, 2);
+        vkCmdWriteTimestamp(command, VK_PIPELINE_STAGE_TRANSFER_BIT, stamps, query);
+    }
+    bool read_stamps(uint64_t& begin, uint64_t& end) const {
+        if (!stamps) return false;
+        uint64_t ticks[2]{};
+        if (vkGetQueryPoolResults(device.d, stamps, 0, 2, sizeof(ticks), ticks, sizeof(uint64_t),
+                                  VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) != VK_SUCCESS)
+            return false;
+        begin = ticks[0];
+        end = ticks[1];
+        return end > begin;
+    }
     ~CopyEndpoint() {
         // Also drain submissions left by an exception in a different slot.
         if (pending) vkDeviceWaitIdle(device.d);
         if (cmd) vkFreeCommandBuffers(device.d, device.pool, 1, &cmd);
+        if (stamps) vkDestroyQueryPool(device.d, stamps, nullptr);
         vkDestroyFence(device.d, fence, nullptr);
         upload.release(device.d);
         stage.release(device.d);
@@ -62,7 +87,11 @@ public:
 };
 
 struct SplitSample {
+    double readback_ms = 0;
+    double copy_ms = 0;
+    double upload_ms = 0;
     double transfer_ms = 0;
+    double validation_ms = 0;
     double end_ms = 0;
 };
 
@@ -123,15 +152,15 @@ public:
             throw runtime_error("Transfer integrity failure at copy " + to_string(sequence));
         return ms;
     }
-    // Transfer time stops when the payload is in device memory. The following
-    // readback is validation time and is not included in transfer_ms.
+    void enable_stamps() { destination.enable_stamps(); }
+    bool read_stamps(uint64_t& begin, uint64_t& end) const { return destination.read_stamps(begin, end); }
+    // Pattern fill and tail clear are untimed. The five clocks are source readback,
+    // host memcpy, destination upload, their sum, and validation readback.
     SplitSample split(VkDeviceSize bytes, U sequence) {
         const VkBufferCopy region{0, 0, bytes};
-        auto prepare = source.begin();
-        vkCmdFillBuffer(prepare, source.local.b, 0, bytes, kTransportPattern ^ sequence);
-        barrier(prepare, false);
-        vkCmdCopyBuffer(prepare, source.local.b, shared ? imported.source() : source.stage.b, 1, &region);
-        barrier(prepare, true);
+        auto fill = source.begin();
+        vkCmdFillBuffer(fill, source.local.b, 0, bytes, kTransportPattern ^ sequence);
+        barrier(fill, false);
         source.submit();
         source.wait();
         if (bytes < capacity) {
@@ -141,14 +170,28 @@ public:
             destination.submit();
             destination.wait();
         }
-        const auto origin = Clock::now();
+        SplitSample sample;
+        const auto readback_origin = Clock::now();
+        auto readback = source.begin();
+        vkCmdCopyBuffer(readback, source.local.b, shared ? imported.source() : source.stage.b, 1, &region);
+        barrier(readback, true);
+        source.submit();
+        source.wait();
+        sample.readback_ms = elapsed(readback_origin);
+        const auto copy_origin = Clock::now();
         if (!shared) memcpy(destination.upload.ptr, source.stage.ptr, static_cast<size_t>(bytes));
+        sample.copy_ms = elapsed(copy_origin);
+        const auto upload_origin = Clock::now();
         auto payload = destination.begin();
+        destination.mark(payload, 0);
         vkCmdCopyBuffer(payload, shared ? imported.destination() : destination.upload.b, destination.local.b, 1, &region);
         barrier(payload, false);
+        destination.mark(payload, 1);
         destination.submit();
         destination.wait();
-        const double transfer_ms = elapsed(origin);
+        sample.upload_ms = elapsed(upload_origin);
+        sample.transfer_ms = sample.readback_ms + sample.copy_ms + sample.upload_ms;
+        const auto validation_origin = Clock::now();
         auto check = destination.begin();
         const VkBufferCopy full{0, 0, capacity};
         vkCmdCopyBuffer(check, destination.local.b, destination.stage.b, 1, &full);
@@ -158,7 +201,9 @@ public:
         if (!copied_words_match(static_cast<const U*>(destination.stage.ptr),
                                 capacity / 4, bytes, kTransportPattern ^ sequence))
             throw runtime_error("Transfer integrity failure at copy " + to_string(sequence));
-        return {transfer_ms, elapsed(origin)};
+        sample.validation_ms = elapsed(validation_origin);
+        sample.end_ms = sample.transfer_ms + sample.validation_ms;
+        return sample;
     }
 };
 
@@ -174,6 +219,17 @@ struct SplitTiming {
     int samples = 0;
     double transfer_median_ms = 0, transfer_p95_ms = 0, transfer_p99_ms = 0;
     double end_median_ms = 0, end_p95_ms = 0, end_p99_ms = 0;
+};
+
+struct PhaseTiming {
+    bool ok = false;
+    bool parts_sum = false;
+    int samples = 0;
+    double readback_p50 = 0, readback_p95 = 0, readback_p99 = 0;
+    double copy_p50 = 0, copy_p95 = 0, copy_p99 = 0;
+    double upload_p50 = 0, upload_p95 = 0, upload_p99 = 0;
+    double transfer_p50 = 0, transfer_p95 = 0, transfer_p99 = 0;
+    double validation_p50 = 0, validation_p95 = 0, validation_p99 = 0;
 };
 
 class CopyProbe {
@@ -228,7 +284,52 @@ public:
         return {true, int(samples), transfer.med(), transfer.tail(), transfer.percentile(.99),
                 end.med(), end.tail(), end.percentile(.99)};
     }
-    // One measured copy. Pattern fill and tail clear stay outside transfer_ms.
+    PhaseTiming run_phases(VkDeviceSize bytes, U samples) {
+        if (!bytes || bytes > capacity || bytes % 4 || !samples || samples > 10000)
+            throw invalid_argument("invalid transport sample size or count");
+        Stats readback, copy, upload, transfer, validation;
+        bool summed = true;
+        auto once = [&](U count, U offset) {
+            for (U n = 0; n < count; ++n) {
+                const SplitSample sample = slots[n % limit]->split(bytes, offset + n);
+                if (!offset) continue;
+                const double sum = sample.readback_ms + sample.copy_ms + sample.upload_ms;
+                if (!(sample.readback_ms >= 0 && sample.copy_ms >= 0 && sample.upload_ms >= 0 && sample.validation_ms > 0) ||
+                    std::fabs(sample.transfer_ms - sum) > 1e-9 || std::fabs(sample.end_ms - (sum + sample.validation_ms)) > 1e-9)
+                    summed = false;
+                readback.ms.push_back(sample.readback_ms);
+                copy.ms.push_back(sample.copy_ms);
+                upload.ms.push_back(sample.upload_ms);
+                transfer.ms.push_back(sample.transfer_ms);
+                validation.ms.push_back(sample.validation_ms);
+            }
+        };
+        once(2, 0);
+        once(samples, 2);
+        PhaseTiming timing;
+        timing.ok = summed && readback.ms.size() == samples;
+        timing.parts_sum = summed;
+        timing.samples = int(samples);
+        timing.readback_p50 = readback.med();
+        timing.readback_p95 = readback.tail();
+        timing.readback_p99 = readback.percentile(.99);
+        timing.copy_p50 = copy.med();
+        timing.copy_p95 = copy.tail();
+        timing.copy_p99 = copy.percentile(.99);
+        timing.upload_p50 = upload.med();
+        timing.upload_p95 = upload.tail();
+        timing.upload_p99 = upload.percentile(.99);
+        timing.transfer_p50 = transfer.med();
+        timing.transfer_p95 = transfer.tail();
+        timing.transfer_p99 = transfer.percentile(.99);
+        timing.validation_p50 = validation.med();
+        timing.validation_p95 = validation.tail();
+        timing.validation_p99 = validation.percentile(.99);
+        return timing;
+    }
+    void enable_stamps() { slots[0]->enable_stamps(); }
+    bool read_stamps(uint64_t& begin, uint64_t& end) const { return slots[0]->read_stamps(begin, end); }
+    // One measured copy. Pattern fill and tail clear stay outside the phase clocks.
     SplitSample once(VkDeviceSize bytes, U sequence) {
         if (!bytes || bytes > capacity || bytes % 4) throw invalid_argument("invalid transport sample size or count");
         return slots[0]->split(bytes, sequence);
