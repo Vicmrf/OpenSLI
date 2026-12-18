@@ -33,6 +33,10 @@ public:
         ++epoch_;
         pending_.clear();
         last_id_ = -1;
+        rejection_streak_ = 0;
+        recovery_probes_ = 0;
+        recovery_replaced_ = false;
+        close_partial_probe();
     }
 
     void reset() {
@@ -69,7 +73,12 @@ public:
         if (!std::isfinite(now_ms) || !std::isfinite(frame.deadline_ms)) return false;
         if (static_cast<int>(pending_.size()) >= capacity_) return false;
         const double predicted = estimate() * (static_cast<double>(pending_.size()) + 1.0);
-        if (now_ms + predicted > frame.deadline_ms) return false;
+        if (now_ms + predicted > frame.deadline_ms) {
+            note_estimate_rejection();
+            return false;
+        }
+        rejection_streak_ = 0;
+        if (probe_open_ && probe_samples_.size() < 20) close_partial_probe();
         pending_.push_back(frame);
         last_id_ = frame.id;
         return true;
@@ -98,8 +107,47 @@ public:
     int pending() const { return static_cast<int>(pending_.size()); }
     int capacity() const { return capacity_; }
     int sample_count() const { return static_cast<int>(samples_.size()); }
+    bool probe_open() const { return probe_open_; }
+    bool recovery_replaced() const { return recovery_replaced_; }
+    int recovery_probes() const { return recovery_probes_; }
+
+    // A non-presenting sample. The rank and margin used by admit() do not change.
+    // Twenty accepted probes replace the admission window with that same statistic.
+    bool observe_probe(double transfer, double processing, double composition) {
+        if (!probe_open_ || recovery_probes_ >= kProbeCap) return false;
+        const double parts[3] = {transfer, processing, composition};
+        for (double value : parts) {
+            if (!std::isfinite(value) || value < 0) throw std::invalid_argument("invalid timing");
+        }
+        probe_samples_.push_back(transfer + processing + composition);
+        for (int i = 0; i < 3; ++i) probe_paths_[i].push_back(parts[i]);
+        ++recovery_probes_;
+        if (static_cast<int>(probe_samples_.size()) == kProbeCap) {
+            samples_ = probe_samples_;
+            for (int i = 0; i < 3; ++i) paths_[i] = probe_paths_[i];
+            probe_samples_.clear();
+            for (int i = 0; i < 3; ++i) probe_paths_[i].clear();
+            probe_open_ = false;
+            recovery_replaced_ = true;
+        }
+        return true;
+    }
 
 private:
+    void note_estimate_rejection() {
+        ++rejection_streak_;
+        if (rejection_streak_ >= kRejectionStreak && !recovery_replaced_ && recovery_probes_ < kProbeCap)
+            probe_open_ = true;
+    }
+
+    void close_partial_probe() {
+        probe_open_ = false;
+        probe_samples_.clear();
+        for (int i = 0; i < 3; ++i) probe_paths_[i].clear();
+    }
+
+    static constexpr int kRejectionStreak = 8;
+    static constexpr int kProbeCap = 20;
     static void push_capped(std::vector<double>& samples, double value) {
         samples.push_back(value);
         if (samples.size() > 120) samples.erase(samples.begin());
@@ -118,8 +166,14 @@ private:
     std::vector<Frame> pending_;
     int epoch_ = 0;
     int last_id_ = -1;
+    int rejection_streak_ = 0;
+    int recovery_probes_ = 0;
+    bool probe_open_ = false;
+    bool recovery_replaced_ = false;
     std::vector<double> samples_;
     std::vector<double> paths_[3];
+    std::vector<double> probe_samples_;
+    std::vector<double> probe_paths_[3];
 };
 
 }  // namespace opensli

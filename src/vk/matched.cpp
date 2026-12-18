@@ -96,6 +96,8 @@ std::string format_moving_scene(const MovingScene& scene) {
         << " rejected_other " << scene.budget_trace.rejected_other
         << " content_reject " << scene.budget_trace.content_reject
         << " present_guard " << scene.budget_trace.present_guard
+        << " recovery_probes " << scene.budget_trace.recovery_probes
+        << " recovery_replaced " << (scene.budget_trace.recovery_replaced ? "yes" : "no")
         << "\n"
         << format_matched_present(scene.cycles);
     return out.str();

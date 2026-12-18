@@ -62,11 +62,26 @@ public:
             remember_failed(frame);
             return PassFinish::Late;
         }
+        remember_completed(frame);
         return PassFinish::OnTime;
     }
 
     int inflight() const { return static_cast<int>(inflight_.size()); }
     int failed_remembered() const { return static_cast<int>(failed_.size()); }
+    int executions() const { return executions_; }
+    void note_execution() { ++executions_; }
+
+    bool was_completed(const Frame& frame) const {
+        for (const auto& item : completed_) if (item == frame) return true;
+        return false;
+    }
+
+    bool was_attempted(const Frame& frame) const {
+        for (const auto& item : attempted_) if (item == frame) return true;
+        return false;
+    }
+
+    void mark_attempt(const Frame& frame) { remember_attempt(frame); }
 
     // A failed pass in any queue position releases its hazards and is not a completion.
     // A second call for the same frame returns false so the local fallback runs once.
@@ -92,6 +107,8 @@ public:
         scheduler.invalidate_history();
         inflight_.clear();
         failed_.clear();
+        attempted_.clear();
+        completed_.clear();
     }
 
 private:
@@ -112,15 +129,32 @@ private:
     }
 
     void remember_failed(const Frame& frame) {
-        if (was_failed(frame)) return;
-        if (static_cast<int>(failed_.size()) >= kFailedHistory) failed_.erase(failed_.begin());
-        failed_.push_back(frame);
+        remember_capped(failed_, frame);
+    }
+
+    void remember_completed(const Frame& frame) {
+        remember_capped(completed_, frame);
+    }
+
+    void remember_attempt(const Frame& frame) {
+        remember_capped(attempted_, frame);
+    }
+
+    static void remember_capped(std::vector<Frame>& history, const Frame& frame) {
+        for (const auto& item : history) if (item == frame) return;
+        if (static_cast<int>(history.size()) >= kFailedHistory) history.erase(history.begin());
+        history.push_back(frame);
     }
 
     static constexpr int kFailedHistory = 32;
+    int executions_ = 0;
     std::vector<Inflight> inflight_;
     std::vector<Frame> failed_;
+    std::vector<Frame> attempted_;
+    std::vector<Frame> completed_;
 };
+
+enum class EngineStop { None, Duplicate, Completed, Expired };
 
 struct EngineAttempt {
     int id = -1;
@@ -130,6 +164,7 @@ struct EngineAttempt {
     bool admitted = false;
     bool remote_completed = false;
     bool fell_back = false;
+    EngineStop stop = EngineStop::None;
 };
 
 inline bool attempt_matches(const EngineAttempt& attempt, const Frame& frame) {
@@ -143,11 +178,25 @@ inline EngineAttempt attempt_engine_pass(PassList& passes, const Pass& pass, Sch
     attempt.epoch = frame.epoch;
     attempt.deadline_ms = frame.deadline_ms;
     attempt.bound = true;
+    if (pass.epoch != scheduler.epoch()) {
+        attempt.stop = EngineStop::Expired;
+        return attempt;
+    }
+    if (passes.was_completed(frame)) {
+        attempt.stop = EngineStop::Completed;
+        return attempt;
+    }
+    if (passes.was_attempted(frame)) {
+        attempt.stop = EngineStop::Duplicate;
+        return attempt;
+    }
+    passes.mark_attempt(frame);
     if (!passes.admit(pass, scheduler, now_ms)) {
         attempt.fell_back = pass.local_fallback && !passes.was_failed(frame);
         return attempt;
     }
     attempt.admitted = true;
+    passes.note_execution();
     if (remote_failed) {
         attempt.fell_back = passes.fail(frame, scheduler);
         return attempt;

@@ -104,24 +104,31 @@ public:
         used_ms_ += task.estimate_ms;
         used_bytes_ += task.bytes;
         resident_ += task.bytes;
+        admitted_ids_.push_back(out.id);
         return AdmitCode::Ok;
     }
 
-    // Runs an inference task that has already been admitted. Queue-wide cancellation is
-    // checked before any chunk. The hook may set a per-job flag or queue presentation;
-    // those are checked before the chunk is counted. Extra chunks must fit the remaining
-    // byte, time, and model budgets. A stopped job is not a completion.
+    // Runs one inference task that next() already admitted. Budget, cancellation, and
+    // presentation priority are checked before the work callback. A stopped job is not a completion.
     template <class Hook>
     ServiceJob execute(const Task& task, int chunks, const std::atomic<bool>* cancel, Hook&& between) {
         ServiceJob job;
         if (task.kind != JobClass::Inference || chunks < 1) return job;
-        if (cancelled_ || (cancel && cancel->load())) {
+        const bool cancel_now = cancelled_ || (cancel && cancel->load());
+        if (!take_admission(task.id)) {
+            if (cancel_now) job.cancelled = true;
+            return job;
+        }
+        if (cancel_now) {
             job.cancelled = true;
+            return job;
+        }
+        if (!present_.empty()) {
+            job.preempted = true;
             return job;
         }
         job.admitted = true;
         for (int step = 0; step < chunks; ++step) {
-            between(step);
             if (cancelled_ || (cancel && cancel->load())) {
                 job.cancelled = true;
                 return job;
@@ -130,18 +137,16 @@ public:
                 job.preempted = true;
                 return job;
             }
+            if (!chunk_fits(task, step > 0)) {
+                job.over_budget = true;
+                return job;
+            }
             if (step > 0) {
-                const bool time_over = used_ms_ + task.estimate_ms > budget_.frame_ms;
-                const bool frame_over = used_bytes_ > budget_.bytes || task.bytes > budget_.bytes - used_bytes_;
-                const bool model_over = resident_ > model_bytes_ || task.bytes > model_bytes_ - resident_;
-                if (time_over || frame_over || model_over) {
-                    job.over_budget = true;
-                    return job;
-                }
                 used_ms_ += task.estimate_ms;
                 used_bytes_ += task.bytes;
                 resident_ += task.bytes;
             }
+            between(step);
             ++job.finished;
         }
         job.completed = job.finished == chunks;
@@ -149,12 +154,33 @@ public:
     }
 
 private:
+    bool take_admission(int id) {
+        for (auto it = admitted_ids_.begin(); it != admitted_ids_.end(); ++it) {
+            if (*it == id) {
+                admitted_ids_.erase(it);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool chunk_fits(const Task& task, bool extra) const {
+        if (!extra) {
+            return !(task.estimate_ms > budget_.frame_ms || task.bytes > budget_.bytes || task.bytes > model_bytes_);
+        }
+        const bool time_over = used_ms_ + task.estimate_ms > budget_.frame_ms;
+        const bool frame_over = used_bytes_ > budget_.bytes || task.bytes > budget_.bytes - used_bytes_;
+        const bool model_over = resident_ > model_bytes_ || task.bytes > model_bytes_ - resident_;
+        return !(time_over || frame_over || model_over);
+    }
+
     Budget budget_;
     double used_ms_ = 0;
     uint64_t used_bytes_ = 0;
     uint64_t model_bytes_ = UINT64_MAX;
     uint64_t resident_ = 0;
     bool cancelled_ = false;
+    std::deque<int> admitted_ids_;
     std::deque<Task> present_;
     std::deque<Task> infer_;
 };

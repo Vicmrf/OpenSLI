@@ -649,6 +649,68 @@ std::string format_frame_phases(const FramePhaseSet& set) {
     return out.str();
 }
 
+BandwidthStudy measure_bandwidth(const ListedAdapter& adapter_id) {
+    BandwidthStudy study;
+    try {
+        constexpr uint32_t kWidth = 1280;
+        constexpr uint32_t kHeight = 720;
+        std::vector<uint32_t> image(static_cast<size_t>(kWidth) * kHeight);
+        for (uint32_t y = 0; y < kHeight; ++y) {
+            for (uint32_t x = 0; x < kWidth; ++x) {
+                image[static_cast<size_t>(y) * kWidth + x] = (x & 255u) | ((y & 255u) << 8) | (((x + y) & 255u) << 16) | 0xff000000u;
+            }
+        }
+        study.rows = compare_bandwidth(image, kWidth, kHeight);
+        Instance instance;
+        auto adapters = enumerate(instance.i);
+        const Adapter* selected = select_adapter(adapters, adapter_id, study.error);
+        if (!selected) return study;
+        const Pixels code = load_shader();
+        Device source(*selected, kWidth, kHeight, 1);
+        Device destination(*selected, kWidth, kHeight, 1);
+        source.init(code);
+        destination.init(code);
+        study.same_adapter = true;
+        CopyProbe probe(destination, source, false, 1);
+        for (auto& row : study.rows) {
+            if (!row.packed_bytes || row.packed_bytes % 4 || row.packed_bytes > source.bytes) {
+                if (study.error.empty()) study.error = "a packed size does not fit the timed copy";
+                continue;
+            }
+            const PhaseTiming timing = probe.run_phases(row.packed_bytes, 8);
+            if (!timing.ok || !(timing.transfer_p50 > 0)) {
+                if (study.error.empty()) study.error = "bandwidth transfer did not time";
+                continue;
+            }
+            row.transfer_p50_ms = timing.transfer_p50;
+            row.total_ms = row.conversion_ms + row.transfer_p50_ms;
+            row.simulated = false;
+        }
+    } catch (const std::exception& ex) {
+        study.error = ex.what();
+    }
+    return study;
+}
+
+std::string format_bandwidth(const BandwidthStudy& study) {
+    std::ostringstream out;
+    if (!study.error.empty()) out << "bandwidth_error " << study.error << "\n";
+    out << "bandwidth experimental yes same_adapter " << (study.same_adapter ? "yes" : "no")
+        << " rgb10a2 is four bytes per pixel and is not an HDR mode\n";
+    for (const auto& row : study.rows) {
+        out << "bandwidth_row " << row.name
+            << " source_bytes " << row.source_bytes
+            << " packed_bytes " << row.packed_bytes
+            << " conversion_ms " << row.conversion_ms
+            << " transfer_p50_ms " << row.transfer_p50_ms
+            << " total_ms " << row.total_ms
+            << " mse " << row.mse
+            << " exact " << (row.exact ? "yes" : "no")
+            << " simulated " << (row.simulated ? "yes" : "no") << "\n";
+    }
+    return out.str();
+}
+
 ClockReport measure_clock(const ListedAdapter& adapter_id) {
     ClockReport report;
     try {
@@ -1008,6 +1070,12 @@ MovingScene measure_moving_scene(uint32_t width, uint32_t height, int frames, in
             if (capacity_blocks) ++scene.budget_trace.rejected_capacity;
             else if (estimate_blocks) ++scene.budget_trace.rejected_estimate;
             else ++scene.budget_trace.rejected_other;
+            if (estimate_blocks && scheduler.probe_open()) {
+                const auto probe_start = Clock::now();
+                sharpen(image, i);
+                const double probe_ms = elapsed_ms(probe_start, Clock::now());
+                if (scheduler.observe_probe(0, probe_ms, 0)) ++scene.budget_trace.recovery_probes;
+            }
         }
         Pixels posted;
         if (admitted) posted = sharpen(image, i);
@@ -1045,6 +1113,7 @@ MovingScene measure_moving_scene(uint32_t width, uint32_t height, int frames, in
         }
     }
     scene.budget_trace.final_estimate_ms = scheduler.estimate();
+    scene.budget_trace.recovery_replaced = scheduler.recovery_replaced();
     int previous_mixed = -1;
     Pixels previous_mixed_image;
     for (int i = 0; i < 4; ++i) {

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Require service admission before any work callback, and check cancellation, presentation, and the budget first. A duplicate, completed, or expired engine submission does not execute or fall back again.
+- Reject a malformed PCI address or an all-zero UUID during commissioning. After eight estimate rejections, collect at most twenty non-presenting probes and replace the timing window only when that probe set is full. The deadline statistic and the 5% advantage gate stay the same.
+- Compare RGBA8 with RGB10A2, NV12, a half-resolution surface, and a dirty region on one adapter. Report packed bytes, conversion time, reconstruction error, and transfer time. A compact secondary present stays simulated until a second GPU is attached.
 - Bind each engine attempt to its frame, fall back once when that remote pass finishes late, and stop a service job on queue-wide cancellation before the next chunk. Record why a moving-scene frame misses its deadline without changing the safety thresholds.
 - Report 100-sample phase percentiles for 720p, 1080p, 1440p, and 4K RGBA8, and compare source and destination timestamp intervals across repeated trials with calibration uncertainty. Walk read-only PCI ancestors by hardware id. A 5090 plus 5080 commissioning check stays pending until both adapters are present.
 - Time source readback, host copy, destination upload, and validation separately, and report timestamp overlap instead of inferring it from wall time. A non-head pass failure releases its hazard once. One adapter list is shared by discovery and measurement.

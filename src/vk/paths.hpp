@@ -1,6 +1,7 @@
 #pragma once
 #include "present.hpp"
 #include "../runtime/scene.hpp"
+#include "../transport/bandwidth.hpp"
 #include "../transport/identity.hpp"
 #include "../transport/link.hpp"
 #include "../transport/stock_nvidia.hpp"
@@ -159,6 +160,9 @@ struct FramePhaseSet {
 // The 4K row is a byte count, not an HDR mode.
 FramePhaseSet measure_frame_phases(const ListedAdapter& adapter);
 std::string format_frame_phases(const FramePhaseSet& set);
+// Eight samples of each packed size. Quality is the CPU reconstruction. Not an HDR mode.
+BandwidthStudy measure_bandwidth(const ListedAdapter& adapter);
+std::string format_bandwidth(const BandwidthStudy& study);
 // Back-to-back calibrated device and host timestamps, when the device advertises them.
 ClockReport measure_clock(const ListedAdapter& adapter);
 std::string format_clock(const ClockReport& report);
@@ -211,6 +215,8 @@ struct BudgetTrace {
     int rejected_other = 0;
     int content_reject = 0;
     int present_guard = 0;
+    int recovery_probes = 0;
+    bool recovery_replaced = false;
 };
 
 struct MovingScene {

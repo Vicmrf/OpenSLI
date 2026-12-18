@@ -18,7 +18,9 @@
 #include "../transport/select.hpp"
 #include "../transport/identity.hpp"
 #include "../transport/summary.hpp"
+#include "../transport/bandwidth.hpp"
 #include "../transport/commission.hpp"
+#include "../runtime/compact.hpp"
 #include "../service/process.hpp"
 #ifdef _WIN32
 #include "../net/seal.hpp"
@@ -329,6 +331,52 @@ void test_service_and_passes() {
     expect(remembered.failed_remembered() == 32, "failed pass history stays bounded");
     expect(!remembered.fail(Frame{40, 10000, 0}, history), "the newest failure is still remembered");
 
+    Scheduler life(2, 0);
+    for (int i = 0; i < 20; ++i) life.observe(1, 0, 0);
+    PassList once;
+    Pass job = thin;
+    job.local_p95_ms = 106;
+    job.deadline_ms = 10000;
+    job.id = 1;
+    job.uses = {{201, true}};
+    EngineAttempt started = attempt_engine_pass(once, job, life, 0, false);
+    expect(started.admitted && started.stop == EngineStop::None && once.executions() == 1, "a new pass executes once");
+    EngineAttempt duplicate = attempt_engine_pass(once, job, life, 0, false);
+    expect(!duplicate.admitted && !duplicate.fell_back && duplicate.stop == EngineStop::Duplicate && once.executions() == 1,
+           "a duplicate submission does not fall back");
+    expect(complete_engine_pass(once, Frame{1, 10000, 0}, life, 1, started) && started.remote_completed, "the single execution completes");
+    EngineAttempt retry = attempt_engine_pass(once, job, life, 0, false);
+    expect(!retry.admitted && !retry.fell_back && retry.stop == EngineStop::Completed && once.executions() == 1,
+           "a completed frame is not executed again");
+    job.id = 2;
+    job.epoch = 3;
+    job.uses = {{202, true}};
+    EngineAttempt expired = attempt_engine_pass(once, job, life, 0, false);
+    expect(!expired.admitted && !expired.fell_back && expired.stop == EngineStop::Expired && once.executions() == 1,
+           "an expired epoch does not fall back");
+    EngineAttempt expired_again = attempt_engine_pass(once, job, life, 0, true);
+    expect(!expired_again.fell_back && expired_again.stop == EngineStop::Expired && once.executions() == 1,
+           "an expired epoch does not fall back twice");
+    job.epoch = 0;
+    job.id = 3;
+    job.uses = {{203, true}};
+    EngineAttempt failed_remote = attempt_engine_pass(once, job, life, 0, true);
+    expect(failed_remote.admitted && failed_remote.fell_back && once.executions() == 2, "a remote failure executes once");
+    EngineAttempt failed_remote_again = attempt_engine_pass(once, job, life, 0, true);
+    expect(!failed_remote_again.admitted && !failed_remote_again.fell_back && failed_remote_again.stop == EngineStop::Duplicate &&
+               once.executions() == 2,
+           "a failed frame is not failed again");
+
+    Scheduler slow(2, 1.0);
+    for (int i = 0; i < 20; ++i) slow.observe(30, 0, 0);
+    expect(slow.estimate() == 31 && !slow.probe_open() && !slow.observe_probe(1, 0, 0), "probes stay closed before sustained rejection");
+    for (int i = 0; i < 8; ++i) expect(!slow.admit(Frame{i + 1, 10, 0}, 0), "an over-budget frame stays rejected");
+    expect(slow.probe_open() && slow.estimate() == 31, "eight rejections open a non-presenting probe");
+    for (int i = 0; i < 20; ++i) expect(slow.observe_probe(1, 0, 0), "a probe sample is recorded");
+    expect(slow.recovery_replaced() && !slow.probe_open() && slow.estimate() == 2, "probes replace the window with the same statistic");
+    expect(slow.admit(Frame{100, 10, 0}, 0) && !slow.admit(Frame{101, 1, 0}, 0) && !slow.observe_probe(1, 0, 0),
+           "the deadline test is unchanged after recovery");
+
     Scheduler order(2, 0);
     for (int i = 0; i < 20; ++i) order.observe(100, 0, 0);
     PassList queued;
@@ -367,19 +415,22 @@ void test_service_and_passes() {
     Task running;
     expect(jobs.next(running) == AdmitCode::Ok && running.id == 20, "the admitted job is the one that runs");
     std::atomic<bool> cancel_job{false};
+    int mid_calls = 0;
     const ServiceJob mid = jobs.execute(running, 4, &cancel_job, [&](int step) {
-        if (step == 2) cancel_job.store(true);
+        ++mid_calls;
+        if (step == 1) cancel_job.store(true);
     });
-    expect(mid.admitted && mid.cancelled && !mid.completed && !mid.preempted && mid.finished == 2, "cancellation stops the running job");
+    expect(mid.admitted && mid.cancelled && !mid.completed && !mid.preempted && mid.finished == 2 && mid_calls == 2,
+           "cancellation is checked before the next callback");
     ServiceQueue preempt(Budget{100, 1000});
     expect(preempt.push(Task{JobClass::Inference, 1, 1, 30}) == AdmitCode::Ok, "queue the preempted job");
     Task inference;
     expect(preempt.next(inference) == AdmitCode::Ok, "take the inference job");
-    const ServiceJob stopped = preempt.execute(inference, 4, nullptr, [&](int step) {
-        if (step == 1) expect(preempt.push(Task{JobClass::Presentation, 1, 1, 31}) == AdmitCode::Ok, "presentation arrives during inference");
-    });
-    expect(stopped.admitted && stopped.preempted && !stopped.completed && !stopped.cancelled && stopped.finished == 1,
-           "presentation preempts the running inference");
+    expect(preempt.push(Task{JobClass::Presentation, 1, 1, 31}) == AdmitCode::Ok, "presentation is already queued");
+    int preempt_calls = 0;
+    const ServiceJob stopped = preempt.execute(inference, 4, nullptr, [&](int) { ++preempt_calls; });
+    expect(stopped.preempted && !stopped.admitted && !stopped.completed && !stopped.cancelled && stopped.finished == 0 && preempt_calls == 0,
+           "presentation priority is checked before any callback");
     Task presentation;
     expect(preempt.next(presentation) == AdmitCode::Ok && presentation.id == 31, "the presentation still runs");
 
@@ -390,19 +441,43 @@ void test_service_and_passes() {
     expect(blocked.cancelled && !blocked.admitted && !blocked.completed && blocked.finished == 0 && wide_calls == 0,
            "queue cancellation finishes no chunk");
     ServiceQueue during(Budget{100, 1000});
-    const ServiceJob queue_mid = during.execute(Task{JobClass::Inference, 1, 1, 41}, 4, nullptr, [&](int step) {
-        if (step == 1) during.cancel();
+    expect(during.push(Task{JobClass::Inference, 1, 1, 41}) == AdmitCode::Ok, "queue the cancellable job");
+    Task during_task;
+    expect(during.next(during_task) == AdmitCode::Ok, "admit the cancellable job");
+    int during_calls = 0;
+    const ServiceJob queue_mid = during.execute(during_task, 4, nullptr, [&](int step) {
+        ++during_calls;
+        if (step == 0) during.cancel();
     });
-    expect(queue_mid.admitted && queue_mid.cancelled && !queue_mid.completed && queue_mid.finished == 1,
-           "queue cancellation stops the running job");
+    expect(queue_mid.admitted && queue_mid.cancelled && !queue_mid.completed && queue_mid.finished == 1 && during_calls == 1,
+           "queue cancellation stops before the next callback");
     ServiceQueue tight(Budget{100, 5});
     expect(tight.push(Task{JobClass::Inference, 2, 2, 51}) == AdmitCode::Ok, "queue a bounded job");
     Task chunk;
     expect(tight.next(chunk) == AdmitCode::Ok, "admit the bounded job");
     int steps = 0;
     const ServiceJob bounded = tight.execute(chunk, 4, nullptr, [&](int) { ++steps; });
-    expect(bounded.admitted && bounded.over_budget && !bounded.completed && !bounded.cancelled && bounded.finished == 2 && steps == 3,
-           "a later chunk stops before it exceeds the byte budget");
+    expect(bounded.admitted && bounded.over_budget && !bounded.completed && !bounded.cancelled && bounded.finished == 2 && steps == 2,
+           "a later chunk stops before its callback");
+    ServiceQueue zero(Budget{0, 0});
+    expect(zero.push(Task{JobClass::Inference, 1, 1, 90}) == AdmitCode::Ok, "queue a zero-budget job");
+    Task denied;
+    expect(zero.next(denied) == AdmitCode::OverBudget, "a zero budget admits nothing");
+    int zero_calls = 0;
+    const ServiceJob unpaid = zero.execute(Task{JobClass::Inference, 1, 1, 90}, 2, nullptr, [&](int) { ++zero_calls; });
+    expect(!unpaid.admitted && !unpaid.completed && unpaid.finished == 0 && zero_calls == 0, "zero-budget execution runs no callback");
+    ServiceQueue drained(Budget{100, 1000});
+    expect(drained.push(Task{JobClass::Inference, 1, 1, 91}) == AdmitCode::Ok, "queue before the budget is cleared");
+    Task held_job;
+    expect(drained.next(held_job) == AdmitCode::Ok, "admit before the budget is cleared");
+    drained.begin_frame(Budget{0, 0});
+    int drained_calls = 0;
+    const ServiceJob cleared = drained.execute(held_job, 3, nullptr, [&](int) { ++drained_calls; });
+    expect(cleared.admitted && cleared.over_budget && !cleared.completed && cleared.finished == 0 && drained_calls == 0,
+           "a cleared budget runs no callback");
+    int unadmitted_calls = 0;
+    const ServiceJob skipped_job = drained.execute(Task{JobClass::Inference, 1, 1, 92}, 1, nullptr, [&](int) { ++unadmitted_calls; });
+    expect(!skipped_job.admitted && !skipped_job.completed && unadmitted_calls == 0, "execution requires admission");
 }
 
 void test_orchestration() {
@@ -675,8 +750,11 @@ void test_process_bridge() {
     ProcessResult stopped = run_bounded(L"C:\\Windows\\System32\\cmd.exe", L"cmd.exe /c ping -n 30 127.0.0.1", 5000, 4096, &cancel);
     expect(stopped.ran && stopped.cancelled && !stopped.timed_out, "an explicit cancel stops the child");
     ServiceQueue application(Budget{5000, 1000000});
+    expect(application.push(Task{JobClass::Inference, 10, 32, 70}) == AdmitCode::Ok, "queue the application job");
+    Task application_task;
+    expect(application.next(application_task) == AdmitCode::Ok, "admit the application job");
     int ran = 0;
-    const ServiceJob done = application.execute(Task{JobClass::Inference, 10, 32, 70}, 1, nullptr, [&](int) {
+    const ServiceJob done = application.execute(application_task, 1, nullptr, [&](int) {
         ProcessResult echo = run_bounded(L"C:\\Windows\\System32\\cmd.exe", L"cmd.exe /c echo opensli-job", 3000, 4096);
         if (echo.ran && echo.output.find("opensli-job") != std::string::npos) ++ran;
     });
@@ -1394,21 +1472,47 @@ void test_identity_and_percentiles() {
     expect(find_adapter(amd_first, "0000:01:00.0", "wrong") < 0, "a UUID mismatch is not a match");
     expect(adapter_at(amd_first, 9) == nullptr, "an index outside the list is absent");
 
-    CommissionAdapter only{"NVIDIA GeForce RTX 5090", "0000:01:00.0", "uuid-5090", 0x10DE};
+    CommissionAdapter only{"NVIDIA GeForce RTX 5090", "0000:01:00.0", "00000000000000000000000000005090", 0x10DE};
     const CommissionDecision absent = commission_pair({only});
-    expect(absent.pending && !absent.ready && absent.reason.find("not connected") != std::string::npos,
+    expect(absent.pending && !absent.ready && !absent.rejected && absent.reason.find("not connected") != std::string::npos,
            "one adapter stays pending");
-    CommissionAdapter same_pci{"NVIDIA GeForce RTX 5080", "0000:01:00.0", "uuid-5080", 0x10DE};
+    CommissionAdapter same_pci{"NVIDIA GeForce RTX 5080", "0000:01:00.0", "00000000000000000000000000005080", 0x10DE};
     const CommissionDecision collided = commission_pair({only, same_pci});
-    expect(!collided.pending && !collided.ready && !collided.distinct, "the same PCI is not a second adapter");
-    CommissionAdapter secondary{"NVIDIA GeForce RTX 5080", "0000:65:00.0", "uuid-5080", 0x10DE};
+    expect(!collided.pending && !collided.ready && !collided.distinct && collided.rejected, "the same PCI is not a second adapter");
+    CommissionAdapter secondary{"NVIDIA GeForce RTX 5080", "0000:65:00.0", "00000000000000000000000000005080", 0x10DE};
     const CommissionDecision ready = commission_pair({only, secondary});
     expect(ready.ready && ready.distinct && !ready.pending && ready.reason.find("unverified") != std::string::npos,
            "distinct 5090 and 5080 records can be measured");
-    CommissionAdapter other{"NVIDIA GeForce RTX 5070", "0000:02:00.0", "uuid-5070", 0x10DE};
+    const CommissionDecision reordered = commission_pair({secondary, only});
+    expect(reordered.ready && reordered.distinct && !reordered.pending, "adapter order does not change the pair");
+    CommissionAdapter other{"NVIDIA GeForce RTX 5070", "0000:02:00.0", "00000000000000000000000000005070", 0x10DE};
     const CommissionDecision wrong_pair = commission_pair({only, other});
     expect(wrong_pair.pending && !wrong_pair.ready && wrong_pair.reason.find("not both present") != std::string::npos,
            "a different product pair stays pending");
+    CommissionAdapter bad_pci{"NVIDIA GeForce RTX 5080", "0000:00:20.0", "00000000000000000000000000005080", 0x10DE};
+    const CommissionDecision unknown_pci = commission_pair({only, bad_pci});
+    expect(unknown_pci.rejected && !unknown_pci.ready && !unknown_pci.pending, "an invalid PCI address is rejected");
+    CommissionAdapter zero_uuid{"NVIDIA GeForce RTX 5080", "0000:03:00.0", "00000000000000000000000000000000", 0x10DE};
+    const CommissionDecision zero = commission_pair({only, zero_uuid});
+    expect(zero.rejected && !zero.ready && !zero.pending, "a zero UUID is rejected");
+    std::vector<uint32_t> gradient(32 * 32);
+    for (uint32_t y = 0; y < 32; ++y) {
+        for (uint32_t x = 0; x < 32; ++x)
+            gradient[y * 32 + x] = x | (y << 8) | (((x + y) & 255u) << 16) | 0xff000000u;
+    }
+    const std::vector<BandwidthRow> packed = compare_bandwidth(gradient, 32, 32);
+    expect(packed.size() == 5 && packed[0].name == "rgba8" && packed[0].exact && packed[0].packed_bytes == 32ull * 32 * 4, "RGBA8 keeps its bytes");
+    expect(packed[1].name == "rgb10a2" && packed[1].packed_bytes == packed[0].packed_bytes && packed[1].exact, "RGB10A2 stays four bytes");
+    expect(packed[2].name == "nv12" && packed[2].packed_bytes * 8 == packed[0].source_bytes * 3 && packed[2].mse > 0, "NV12 moves fewer bytes");
+    expect(packed[3].name == "half-rgba8" && packed[3].packed_bytes * 4 == packed[0].source_bytes && packed[3].mse > 0, "half resolution moves a quarter");
+    expect(packed[4].name == "dirty-rgba8" && packed[4].exact && packed[4].packed_bytes < packed[0].source_bytes, "a dirty rectangle is exact");
+    const CompactBenchmark compact = simulate_compact(4, 4096, 0.5, 2, true, false);
+    expect(compact.completed == 2 && compact.cancelled == 2 && compact.secondary_presents == 2 && compact.completed_bytes == 8192 &&
+               compact.service_ms == 1.0 && compact.secondary_simulated && !compact.hardware_present,
+           "compact secondary presentation stays simulated");
+    const CompactBenchmark attached = simulate_compact(1, 128, 0.25, 1, true, true);
+    expect(attached.secondary_simulated && !attached.hardware_present && attached.secondary_presents == 1,
+           "an attached record is still not a measured present");
 }
 
 int main() {

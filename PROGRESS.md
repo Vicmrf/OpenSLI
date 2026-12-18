@@ -6,6 +6,36 @@ Branch: `develop/presentation-runtime`. Do not merge to `main` or tag v1.0 from 
 
 Follow [the roadmap](ROADMAP.md). Stock NVIDIA stays the default backend. The link runs below are one RTX 5090. They are not a second-GPU, peer, or USB4 result. Loopback workers seal with AES-GCM. The nonce file is locked across writers, and the replay high-water mark is stored before a request is accepted. Non-loopback stays disabled. Helper post, a second display, and peer DMA still require physical validation.
 
+## Admission, recovery probes, and the bandwidth study
+
+Date: 17 December 2026, GPU log `results/gpu-checks-2026-12-17-recovery.txt` at about 20:45. One RTX 5090 at `0000:01:00.0`. No firmware, driver, BIOS, or security setting was changed. The tables in the next section stay as recorded. This run is a later sample of the same instruments.
+
+A service callback runs only after `next()` has admitted that task. Cancellation, a queued presentation, and the byte, time, and model budgets are checked before the callback. A zero budget admits nothing, and `execute` of an unadmitted id invokes the callback zero times. A budget reset to zero after admission stops before the first callback. These checks are CPU tests. One `cmd.exe /c echo` still ran only after admission.
+
+An engine submission of a frame that was already attempted, already completed, or belongs to an older epoch does not execute and does not fall back. A remote failure executes once. A later submission of that same frame is a duplicate. CPU tests cover each of those states.
+
+Commissioning rejects a PCI address that is not `domain:bus:device.function` with a device of 0–31 and a function of 0–7, and it rejects an all-zero or non-32-hex UUID, before it pairs adapters. A CPU fixture that lists the 5080 before the 5090 is still ready. A missing 5080 stays pending and is not a rejection. The live check still saw one NVIDIA adapter and stayed pending. The AOOSTAR AG03 was not detected.
+
+After eight consecutive estimate rejections, the scheduler may collect up to twenty non-presenting probes. Twenty accepted probes replace the timing window. The rank-95 statistic, the 1 ms margin, the 20-sample rule, and the 5% advantage gate are unchanged. A partial window does not replace the estimate. In this GPU run the 60 Hz deadline admitted work: the training estimate was 12.4451 ms against a 16.6667 ms budget, 16 frames were processed on time, 4 were present-guard fallbacks, and recovery probes stayed 0. The 120 Hz deadline rejected all 20 on the estimate (18.1466 ms against 8.33333 ms). The eighth rejection opened probes, 13 non-presenting probes were recorded, and the window was not replaced, so the final estimate stayed 18.1466 ms. Identity and order still passed. This is not a speedup.
+
+The bandwidth study is experimental and same-adapter. It packs a 1280×720 gradient on the CPU, then times that packed byte count with the existing staged-copy instrument for 8 samples. Quality is the CPU reconstruction against the source RGB. RGB10A2 is still four bytes per pixel and is not an HDR mode. The copy is the transport pattern of that size, not the packed image.
+
+| Packing | Packed bytes | Conversion (ms) | Transfer p50 (ms) | Total (ms) | RGB MSE | Exact |
+| --- | --- | --- | --- | --- | --- | --- |
+| RGBA8 | 3686400 | 0 | 2.70295 | 2.70295 | 0 | yes |
+| RGB10A2 | 3686400 | 1.9887 | 5.45155 | 7.44025 | 0 | yes |
+| NV12 | 1382400 | 5.0016 | 2.56615 | 7.56775 | 16842.1 | no |
+| Half RGBA8 | 921600 | 1.6118 | 1.1871 | 2.7989 | 32.1667 | no |
+| Dirty RGBA8, 8×8 | 256 | 0.0003 | 0.54885 | 0.54915 | 0 | yes |
+
+On this sample, NV12 and RGB10A2 moved fewer or the same bytes and still cost more once conversion was included. The half-resolution row reduced total time and did not reconstruct exactly. The dirty-region row reduced bytes and total time and reconstructed exactly. None of these rows is a dual-GPU or USB4 measurement.
+
+A compact simulation of four jobs cancelled after two. Two completed, two were cancelled, and two secondary presents were counted. The result stayed simulated, including the case where a second adapter record is marked attached. No second GPU presented a frame.
+
+Under orbit load, `nvidia-smi -q` and `--query-gpu` read generation 5 and width 2 at `2026/12/17 20:45:56.324` (94% utilization) and `2026/12/17 20:45:56.672` (92%). The GPU endpoint Windows property agreed: speed code 5, width 2, maximum width 16. Five ancestors were walked and none reported a link width, so upstream hops stayed 0. The parent is vendor 1022, device 14DB. This is detected, not a USB4 attribution.
+
+Eight timestamp trials in the same run overlapped 0% on both source and destination after 3584 ns of calibration uncertainty. Concurrent wall time was 7.4555 ms and serial wall time was 7.1773 ms. The wall times do not show overlap. Peer DMA was not used. The phase percentiles in this log differ from the saved 20:08 table and are a separate sample. They do not replace it.
+
 ## Bound attempts, frame phases, and the ancestor walk
 
 Date: 17 December 2026. `GpuTests` passed and wrote `results/gpu-checks-2026-12-17.txt`. No firmware, driver, BIOS, or security setting was changed. This is one RTX 5090 at `0000:01:00.0`. Power and input-to-photon are not instrumented.

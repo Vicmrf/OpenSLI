@@ -1,6 +1,7 @@
 #include "../dx12/probe.hpp"
 #include "../transport/probe.hpp"
 #include "../transport/stock_nvidia.hpp"
+#include "../runtime/compact.hpp"
 #include "../transport/commission.hpp"
 #include "../vk/paths.hpp"
 #include "../vk/present.hpp"
@@ -142,7 +143,8 @@ int main() {
             const opensli::BudgetTrace& trace = scene.budget_trace;
             const int explained = trace.rejected_estimate + trace.rejected_capacity + trace.rejected_other;
             if (explained != cycles.predicted_fallback || trace.content_reject + trace.present_guard != cycles.fallback_after_post ||
-                trace.samples < 20 || !(trace.estimate_ms > 0 && trace.estimate_ms < 1e6)) {
+                trace.samples < 20 || !(trace.estimate_ms > 0 && trace.estimate_ms < 1e6) ||
+                (cycles.predicted_fallback >= 8 && trace.recovery_probes < 1)) {
                 ++failures;
             }
         };
@@ -273,6 +275,26 @@ int main() {
                       << " " << decision.reason << "\n";
             if (decision.reason.empty() || (listed.size() < 2 && (!decision.pending || decision.ready))) ++failures;
             if (decision.ready && decision.reason.find("unverified") == std::string::npos) ++failures;
+            const opensli::BandwidthStudy bandwidth = opensli::measure_bandwidth(selected);
+            std::cout << opensli::format_bandwidth(bandwidth);
+            if (!bandwidth.error.empty() || !bandwidth.experimental || !bandwidth.same_adapter || bandwidth.rows.size() != 5) ++failures;
+            for (const auto& row : bandwidth.rows) {
+                if (row.simulated || !(row.transfer_p50_ms > 0) || row.total_ms + 1e-9 < row.transfer_p50_ms || row.packed_bytes == 0 ||
+                    row.mse < 0) ++failures;
+            }
+            if (bandwidth.rows.size() == 5 &&
+                (bandwidth.rows[2].packed_bytes >= bandwidth.rows[0].packed_bytes || bandwidth.rows[3].packed_bytes * 4 != bandwidth.rows[0].packed_bytes ||
+                 bandwidth.rows[4].packed_bytes >= bandwidth.rows[0].packed_bytes || !bandwidth.rows[0].exact || !bandwidth.rows[4].exact)) {
+                ++failures;
+            }
+            const opensli::CompactBenchmark compact = opensli::simulate_compact(4, 4096, 0.25, 2, true, listed.size() > 1);
+            std::cout << "compact_sim completed " << compact.completed
+                      << " cancelled " << compact.cancelled
+                      << " secondary_presents " << compact.secondary_presents
+                      << " simulated " << (compact.secondary_simulated ? "yes" : "no")
+                      << " hardware_present " << (compact.hardware_present ? "yes" : "no")
+                      << " " << compact.note << "\n";
+            if (compact.completed != 2 || compact.cancelled != 2 || compact.hardware_present || !compact.secondary_simulated) ++failures;
             const opensli::LadderReport ladder = opensli::measure_staged_ladder(selected, selected);
             std::cout << opensli::format_ladder(ladder);
             if (!ladder.error.empty() || !ladder.same_adapter || ladder.source_index != selected.index ||
