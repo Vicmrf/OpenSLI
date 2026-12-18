@@ -27,3 +27,10 @@ Work on `develop/presentation-runtime` in [PR #1](https://github.com/Vicmrf/Open
 - For Orbit require at least 60 measured frames per mode, at least 5% higher median throughput, no p95 regression, all three image checks and a repeat run before claiming a win. That criterion applies only to Orbit. For presentation protect base throughput, latency, pacing and visual quality. Leave offload disabled when evidence is missing or unfavorable.
 - Pass Linux and Windows CI plus physical tests for each advertised route. Include a reproducible build, dependency and license review, package checksums, clean installation and removal instructions, failure recovery, and a compatibility table. Keep secrets, machine paths, model weights, generated binaries and private evidence out of the source repository.
 - No automatic driver or BIOS changes, transparent VRAM pooling claims, universal game promises or anti-cheat workarounds. Leave stable main and release tags untouched until hardware evidence and explicit release approval are recorded.
+
+## Experimental and research (not implemented)
+
+Design documents only. Experimental/research, not implemented, unmeasured, and off by default; no result is claimed for either.
+
+- [CPU simulation backend](docs/experiments/cpu-sim-backend.md): a fake CPU device pair so two-GPU decision logic can be tested in CI with no GPUs.
+- [Recorded command batch replay](docs/experiments/command-batch-replay.md): record the per-frame cross-GPU work once and replay it with one submit, to be measured before any gain is claimed.
