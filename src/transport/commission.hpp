@@ -184,16 +184,37 @@ struct DualMeasureGate {
 inline DualMeasureGate gate_staged_ladder(const std::vector<CommissionAdapter>& adapters) {
     DualMeasureGate gate;
     const std::vector<CommissionAdapter> rows = normalized_adapters(adapters);
+    // Consistent with commission_pair: a malformed identity is a rejection,
+    // not a row to skip in favour of a later record.
+    for (size_t i = 0; i < adapters.size(); ++i) {
+        if (adapters[i].pci.empty() && adapters[i].uuid.empty()) continue;
+        if (rows[i].pci.empty() || !uuid_identity_ok(adapters[i].uuid)) return gate;
+    }
+    // No canonical PCI address or UUID may appear twice, under any spelling.
+    for (size_t i = 0; i < rows.size(); ++i) {
+        if (rows[i].pci.empty()) continue;
+        for (size_t j = i + 1; j < rows.size(); ++j) {
+            if (rows[i].pci == rows[j].pci || rows[i].uuid == rows[j].uuid) return gate;
+        }
+    }
     int source = -1;
     int destination = -1;
+    int primaries = 0;
+    int secondaries = 0;
     for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
         const CommissionAdapter& row = rows[static_cast<size_t>(i)];
         if (row.vendor != 0x10DEu) continue;
-        if (!pci_identity_ok(row.pci) || !uuid_identity_ok(row.uuid)) continue;
-        if (source < 0 && row.name.find("5090") != std::string::npos) source = i;
-        else if (destination < 0 && row.name.find("5080") != std::string::npos) destination = i;
+        if (!pci_identity_ok(row.pci) || !uuid_identity_ok(row.uuid)) return gate;
+        if (row.name.find("5090") != std::string::npos) {
+            ++primaries;
+            source = i;
+        } else if (row.name.find("5080") != std::string::npos) {
+            ++secondaries;
+            destination = i;
+        }
     }
-    if (source < 0 || destination < 0 || source == destination) return gate;
+    // An ambiguous duplicate 5090 or 5080 record never silently selects a pair.
+    if (primaries != 1 || secondaries != 1 || source < 0 || destination < 0 || source == destination) return gate;
     const CommissionAdapter& primary = rows[static_cast<size_t>(source)];
     const CommissionAdapter& secondary = rows[static_cast<size_t>(destination)];
     if (primary.pci == secondary.pci || primary.uuid == secondary.uuid) return gate;

@@ -12,10 +12,15 @@ public:
     static constexpr int kCap = 20;
 
     void align(const Scheduler& scheduler) {
-        if (epoch_ == scheduler.epoch()) return;
-        queued_ = 0;
-        collected_ = 0;
-        epoch_ = scheduler.epoch();
+        if (epoch_ != scheduler.epoch()) {
+            queued_ = 0;
+            collected_ = 0;
+            epoch_ = scheduler.epoch();
+        }
+        // A re-armed window starts with an empty sample count. Follow it so a
+        // later window in the same epoch can collect its own 20 samples.
+        if (scheduler.probe_open() && scheduler.recovery_probes() < collected_)
+            collected_ = scheduler.recovery_probes();
     }
 
     void request(const Scheduler& scheduler) {
@@ -36,9 +41,11 @@ public:
             align(scheduler);
             return false;
         }
+        align(scheduler);
         if (queued_ < 1 || collected_ >= kCap || !scheduler.probe_open()) return false;
-        --queued_;
+        // An invalid sample does not consume the queued request.
         if (!std::isfinite(processing) || processing < 0) return false;
+        --queued_;
         if (!scheduler.observe_probe(processing)) return false;
         ++collected_;
         return true;
@@ -78,7 +85,8 @@ struct MovingBudget {
 // The moving-scene budget loop. `fresh_processing` is read only after the
 // admission decision, which is where native presentation has already returned.
 // It must not be a recycled path percentile. Transfer and present costs stay
-// in the scheduler. At most one 20-probe window is collected.
+// in the scheduler. Each window is capped at 20 probes, and a completed
+// window must cool down before another window can open.
 template <class Measure>
 MovingBudget run_moving_budget(Scheduler& scheduler, int frames, double deadline_ms, Measure&& fresh_processing) {
     MovingBudget run;
@@ -97,7 +105,6 @@ MovingBudget run_moving_budget(Scheduler& scheduler, int frames, double deadline
         const double processing = fresh_processing(frame);
         if (admitted) scheduler.complete(ticket, 0);
         if (probes.due(scheduler) && probes.collect(scheduler, processing)) ++run.probes;
-        if (run.probes > AsyncProbes::kCap) break;
     }
     run.estimate_after = scheduler.estimate();
     run.transfer_p95 = scheduler.path_p95(0);

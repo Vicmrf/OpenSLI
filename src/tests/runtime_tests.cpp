@@ -418,6 +418,13 @@ void test_service_and_passes() {
     expect(parked_probes.queued() == 1 && parked.recovery_probes() == 0 && parked.estimate() == 44, "a request does not measure");
     expect(parked_probes.collect(parked, 1) && parked.recovery_probes() == 1 && parked_probes.queued() == 0,
            "the measurement runs when the probe is collected");
+    parked_probes.request(parked);
+    expect(parked_probes.queued() == 1 && !parked_probes.collect(parked, std::numeric_limits<double>::quiet_NaN()) &&
+               parked_probes.queued() == 1 && parked.recovery_probes() == 1 && !parked_probes.collect(parked, -1) &&
+               parked_probes.queued() == 1 && parked.recovery_probes() == 1,
+           "an invalid probe sample keeps the queued request");
+    expect(parked_probes.collect(parked, 1) && parked_probes.queued() == 0 && parked.recovery_probes() == 2,
+           "the kept request still collects a valid sample");
     const RecoveryRun faster = simulate_recovering_workload(300, 10);
     expect(faster.estimate_before == 44 && faster.probes == 20 && faster.admitted == 273 && faster.rejected == 27 &&
                faster.estimate_after == 5 && faster.transfer_p95 == 2 && faster.present_p95 == 1 && faster.recovered,
@@ -438,6 +445,13 @@ void test_service_and_passes() {
                slow_scene.estimate_after == 12 && slow_scene.transfer_p95 == 1 && slow_scene.process_p95 == 9 &&
                slow_scene.present_p95 == 1 && !stuck.probe_open() && !stuck.observe_probe(9),
            "a slow moving scene keeps one 20-probe window and stays rejected");
+    Scheduler slow_then_fast(2, 1.0);
+    for (int i = 0; i < 20; ++i) slow_then_fast.observe(1, 9, 1);
+    const MovingBudget recovered_late = run_moving_budget(slow_then_fast, 240, pace, [](int frame) { return frame < 90 ? 9.0 : 1.0; });
+    expect(recovered_late.probes > AsyncProbes::kCap && recovered_late.admitted > 0 && recovered_late.replaced &&
+               recovered_late.estimate_before == 12 && recovered_late.estimate_after == 4 && recovered_late.transfer_p95 == 1 &&
+               recovered_late.process_p95 == 1 && recovered_late.present_p95 == 1,
+           "a slow-then-fast scene opens a new probe window after cooldown and admission resumes");
     Scheduler aged(2, 1.0);
     for (int i = 0; i < 20; ++i) aged.observe(1, 9, 1);
     for (int i = 0; i < 8; ++i) expect(!aged.admit(Frame{i + 1, pace, 0}, 0), "open a probe in the old epoch");
@@ -663,6 +677,24 @@ void test_service_and_passes() {
     Task refit;
     expect(shrink.next(refit) == AdmitCode::Ok && refit.id == 13 && shrink.resident_bytes() == 5,
            "a later 5-unit job fits the reduced capacity");
+    ServiceQueue refit_queue(Budget{100, 1000});
+    refit_queue.set_model_capacity(10);
+    expect(refit_queue.push(Task{JobClass::Inference, 1, 5, 21}) == AdmitCode::Ok, "queue the job released before it runs");
+    expect(refit_queue.push(Task{JobClass::Inference, 1, 5, 22}) == AdmitCode::Ok, "queue the job that fits after that release");
+    Task unused_job;
+    Task fitting_job;
+    expect(refit_queue.next(unused_job) == AdmitCode::Ok && refit_queue.next(fitting_job) == AdmitCode::Ok &&
+               refit_queue.resident_bytes() == 10,
+           "both jobs are admitted before the capacity shrinks");
+    refit_queue.set_model_capacity(5);
+    std::atomic<bool> stop_unused{true};
+    int fitting_calls = 0;
+    const ServiceJob unused_release = refit_queue.execute(unused_job, 1, &stop_unused, [&](int) { ++fitting_calls; });
+    expect(unused_release.cancelled && fitting_calls == 0 && refit_queue.resident_bytes() == 5,
+           "cancelling the unused job releases its reservation after the shrink");
+    const ServiceJob fitting_run = refit_queue.execute(fitting_job, 1, nullptr, [&](int) { ++fitting_calls; });
+    expect(fitting_run.completed && fitting_run.admitted && !fitting_run.over_budget && fitting_calls == 1,
+           "an already-admitted job that now fits runs after the unused release");
     int unadmitted_calls = 0;
     const ServiceJob skipped_job = drained.execute(Task{JobClass::Inference, 1, 1, 92}, 1, nullptr, [&](int) { ++unadmitted_calls; });
     expect(!skipped_job.admitted && !skipped_job.completed && unadmitted_calls == 0, "execution requires admission");
@@ -1824,6 +1856,27 @@ void test_identity_and_percentiles() {
                measure_if_distinct({only, copied_pci}, [&](const DualMeasureGate&) { ++measured_pairs; }) == 0 &&
                measured_pairs == 1,
            "a duplicate PCI address or UUID produces no measurement");
+    CommissionAdapter respelled_uuid{"NVIDIA GeForce RTX 5080", "0000:65:00.0", "00000000-0000-0000-0000-000000005090", 0x10DE};
+    CommissionAdapter duplicate_primary{"NVIDIA GeForce RTX 5090", "0000:02:00.0", "00000000000000000000000000005091", 0x10DE};
+    CommissionAdapter duplicate_secondary{"NVIDIA GeForce RTX 5080", "0000:66:00.0", "00000000000000000000000000005081", 0x10DE};
+    CommissionAdapter duplicate_same_uuid{"NVIDIA GeForce RTX 5090", "0000:02:00.0", "00000000-0000-0000-0000-000000005090", 0x10DE};
+    expect(measure_if_distinct({only, respelled_uuid}, [&](const DualMeasureGate&) { ++measured_pairs; }) == 0 &&
+               measure_if_distinct({only, secondary, duplicate_primary}, [&](const DualMeasureGate&) { ++measured_pairs; }) == 0 &&
+               measure_if_distinct({only, secondary, duplicate_secondary}, [&](const DualMeasureGate&) { ++measured_pairs; }) == 0 &&
+               measure_if_distinct({secondary, only, duplicate_same_uuid}, [&](const DualMeasureGate&) { ++measured_pairs; }) == 0 &&
+               measure_if_distinct({secondary, duplicate_primary, only}, [&](const DualMeasureGate&) { ++measured_pairs; }) == 0 &&
+               measured_pairs == 1,
+           "a respelled or ambiguous duplicate identity produces no measurement in either enumeration");
+    int forward_calls = 0;
+    int forward_source = -1;
+    int forward_destination = -1;
+    const int forward_measured = measure_if_distinct({only, secondary}, [&](const DualMeasureGate& gate) {
+        ++forward_calls;
+        forward_source = gate.source;
+        forward_destination = gate.destination;
+    });
+    expect(forward_measured == 1 && forward_calls == 1 && forward_source == 0 && forward_destination == 1,
+           "forward enumeration maps gate indices to the input vector");
 }
 
 int main() {

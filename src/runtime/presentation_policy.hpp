@@ -36,7 +36,7 @@ public:
         rejection_streak_ = 0;
         recovery_probes_ = 0;
         recovery_replaced_ = false;
-        probe_committed_ = false;
+        probe_cooldown_ = 0;
         close_partial_probe();
     }
 
@@ -129,11 +129,19 @@ public:
 private:
     void note_estimate_rejection() {
         ++rejection_streak_;
-        // One 20-sample window per epoch. A slow workload cannot open another.
-        if (probe_committed_) return;
-        if (rejection_streak_ >= kRejectionStreak && !probe_open_ &&
+        if (probe_open_) return;
+        // After a completed window, a bounded cooldown must elapse before a
+        // fresh rejection streak can arm another window. This re-arms recovery
+        // when the scene later speeds up, without flooding probes: at most one
+        // 20-sample window per cooldown + streak + window rejections.
+        if (probe_cooldown_ > 0) {
+            if (--probe_cooldown_ == 0) rejection_streak_ = 0;
+            return;
+        }
+        if (rejection_streak_ >= kRejectionStreak &&
             probe_samples_.size() < static_cast<size_t>(kProbeCap)) {
             probe_open_ = true;
+            if (probe_samples_.empty()) recovery_probes_ = 0;
         }
     }
 
@@ -165,11 +173,15 @@ private:
         probe_samples_.clear();
         probe_open_ = false;
         recovery_replaced_ = true;
-        probe_committed_ = true;
         recovery_probes_ = kProbeCap;
+        // Whether this window recovered or stayed slow, the next window needs
+        // a cooldown plus a fresh rejection streak before it can open.
+        probe_cooldown_ = kProbeCooldownRejections;
+        rejection_streak_ = 0;
     }
 
     static constexpr int kRejectionStreak = 8;
+    static constexpr int kProbeCooldownRejections = 32;
     static constexpr int kProbeCap = 20;
     static void push_capped(std::vector<double>& samples, double value) {
         samples.push_back(value);
@@ -192,7 +204,7 @@ private:
     int rejection_streak_ = 0;
     int recovery_probes_ = 0;
     bool probe_open_ = false;
-    bool probe_committed_ = false;
+    int probe_cooldown_ = 0;
     bool recovery_replaced_ = false;
     std::vector<double> samples_;
     std::vector<double> paths_[3];

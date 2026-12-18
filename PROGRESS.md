@@ -6,6 +6,16 @@ Branch: `develop/presentation-runtime`. Do not merge to `main` or tag v1.0 from 
 
 Follow [the roadmap](ROADMAP.md). Stock NVIDIA stays the default backend. The link runs below are one RTX 5090. They are not a second-GPU, peer, or USB4 result. Loopback workers seal with AES-GCM. The nonce file is locked across writers, and the replay high-water mark is stored before a request is accepted. Non-loopback stays disabled. Helper post, a second display, and peer DMA still require physical validation.
 
+## Probe re-arm, fitting residency, and ladder identity rejection
+
+Date: 18 December 2026. Release CTest passed 24/24 in 78.65 seconds after a clean Release build in `build-cursor`. These are CPU regression tests; no new GPU, second-adapter, USB4, or peer measurement was taken, and no driver, BIOS, firmware, or security setting was changed.
+
+A completed 20-probe recovery window no longer ends recovery for the epoch. After it finishes, 32 estimate rejections of cooldown plus a fresh 8-rejection streak must elapse before another 20-sample window can open, so probes do not flood. Transfer and present costs stay preserved, and the 5% gate, 20-sample rule, and 1 ms margin are unchanged. A CPU moving-scene loop at the 120 Hz deadline, trained at 1 ms transfer, 9 ms processing, and 1 ms present, stayed at 9 ms for the first 90 frames and then dropped to 1 ms; over 240 frames it collected more than one window of probes, replaced only processing, held transfer and present p95 at 1 ms, moved the estimate from 12 ms to 4 ms, and admitted frames again. The existing continuously-slow 60-frame loop still recorded exactly 20 probes, stayed rejected, and kept its 12 ms estimate, and the existing fast-recovery loops still pass. An invalid (non-finite or negative) asynchronous probe sample no longer consumes its queued request; the same request later collected a valid sample.
+
+Model residency staleness now follows current resident bytes when an unused reservation is released without an over-budget rejection, or through `release_resident`. Two 5-unit jobs admitted at a capacity of 10 and shrunk to 5 still are both rejected without a callback; separately, cancelling the first admitted job after the same shrink released its reservation to 5 bytes and the already-admitted second job then completed with its callback run once.
+
+The staged-ladder gate now rejects, with no measurement call, a malformed identity anywhere in the list, any duplicate canonical PCI address or UUID under a different spelling, and any list with more than one 5090 or more than one 5080 record. Counting-fake tests covered reversed and forward enumeration, and forward gate indices still map to positions 0 and 1 of the input vector. On this machine only one RTX 5090 is present, so the ladder was not run as a dual measurement.
+
 ## Fresh probes, stale residency, and identity gates
 
 Date: 17 December 2026, GPU log `results/gpu-checks-2026-12-17-probes.txt`. One RTX 5090 at `0000:01:00.0`. No firmware, driver, BIOS, or security setting was changed. Earlier tables stay as recorded.

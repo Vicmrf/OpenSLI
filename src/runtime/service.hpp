@@ -83,7 +83,12 @@ public:
     }
     uint64_t model_capacity() const { return model_bytes_; }
     uint64_t resident_bytes() const { return resident_; }
-    void release_resident(uint64_t bytes) { resident_ = bytes >= resident_ ? 0 : resident_ - bytes; }
+    void release_resident(uint64_t bytes) {
+        resident_ = bytes >= resident_ ? 0 : resident_ - bytes;
+        // Staleness follows current state: once resident bytes fit again, an
+        // admitted job is no longer rejected for the old capacity.
+        residency_stale_ = resident_ > model_bytes_;
+    }
 
     AdmitCode push(const Task& task) {
         if (cancelled_) return AdmitCode::Cancelled;
@@ -131,9 +136,17 @@ public:
             if (cancel_now) job.cancelled = true;
             return job;
         }
+        // Releasing an unused reservation for a non-budget reason (cancel or
+        // preemption) re-evaluates staleness from current state, so a remaining
+        // admitted job that now fits can still run. An over-budget rejection
+        // keeps the stale set rejected until it has fully drained.
         auto release_unused = [&]() {
             release_reservation(task);
-            if (admitted_.empty()) residency_stale_ = resident_ > model_bytes_;
+            residency_stale_ = resident_ > model_bytes_;
+        };
+        auto release_rejected = [&]() {
+            release_reservation(task);
+            residency_stale_ = !admitted_.empty() || resident_ > model_bytes_;
         };
         if (cancel_now) {
             release_unused();
@@ -148,7 +161,7 @@ public:
         // Capacity may have shrunk since next(). The whole unused set is rejected
         // before any callback, and each rejection returns its reservation.
         if (residency_stale_ || resident_ > model_bytes_ || !chunk_fits(task, false)) {
-            release_unused();
+            release_rejected();
             job.over_budget = true;
             return job;
         }
@@ -166,7 +179,7 @@ public:
             }
             if (resident_ > model_bytes_ || !chunk_fits(task, step > 0)) {
                 job.over_budget = true;
-                if (step == 0) release_unused();
+                if (step == 0) release_rejected();
                 return job;
             }
             if (step > 0) {

@@ -2,7 +2,10 @@
 
 ## Unreleased
 
-- Measure recovery processing after native presentation instead of recycling the stored processing percentile. Keep transfer and present costs, drop a probe when its epoch changes, and stop at one 20-sample window. A 60-frame 120 Hz moving-scene loop admits work when processing falls from 9 ms to 1 ms, and a slow loop stays rejected.
+- Re-arm recovery probes after a completed 20-sample window: 32 cooldown rejections plus a fresh 8-rejection streak must pass before another window opens. A slow-then-fast 120 Hz loop recovers after dropping from 9 ms to 1 ms, a continuously slow loop stays rejected, and an invalid probe sample no longer consumes its queued request.
+- Clear model-residency staleness when resident bytes fit the current capacity again after an unused reservation is released, so an already-admitted job that now fits runs its callback. A shrunk stale set is still rejected as a set.
+- Reject staged-ladder measurement for any malformed identity, duplicate canonical PCI address or UUID under a different spelling, or duplicate 5090/5080 record. Gate indices still map to the input vector in either enumeration order.
+- Measure recovery processing after native presentation instead of recycling the stored processing percentile. Keep transfer and present costs, drop a probe when its epoch changes, and cap each window at 20 samples. A 60-frame 120 Hz moving-scene loop admits work when processing falls from 9 ms to 1 ms, and a slow loop stays rejected.
 - Revalidate model residency before a callback when capacity shrinks. Two 5-unit jobs admitted at capacity 10 are both released, without running, after the capacity becomes 5.
 - Call the staged ladder only for a 5090 and a 5080 whose canonical PCI addresses and UUIDs are both valid and distinct. Duplicate and malformed identities make no measurement call.
 - Queue a recovery probe without measuring it, and collect the processing sample only after the presentation timestamp is recorded. A simulated 300-frame workload that becomes faster after training is admitted once those probes replace the processing window.
