@@ -1,5 +1,6 @@
 #pragma once
 #include "gpu.hpp"
+#include "transport/probe.hpp"
 #include <cmath>
 #include <chrono>
 #include <iomanip>
@@ -20,10 +21,21 @@ struct Stats {
     double tail()const{return percentile(.95);}
 };
 struct Diff {
-    size_t bad=0,total=0;double mean=0;int peak=0;
-    bool ok()const{return total && bad*1000<=total && mean<=.25;}
+    size_t bad=0,total=0,invalid=0;double mean=0;int peak=0;
+    bool ok()const{return total && !invalid && bad*1000<=total && mean<=.25;}
 };
-Diff compare(const Pixels& a,const Pixels& b){
+// check tags independently of the tolerance for different floating point results
+U expectedTag(U i,U w,U cut,Layout linear,U tick,U height=1){
+    if(!cut)return 255;
+    bool guest=linear==Columns?i%w>=w-cut/height:linear?i<cut:(i/w)%20<cut;
+    return 1+tick%127+127*U(guest);
+}
+size_t invalidTags(const Pixels& p,U w,U cut,Layout linear,U tick){
+    size_t bad=0;
+    for(U i=0;i<p.size();i++)bad+=(p[i]>>24)!=expectedTag(i,w,cut,linear,tick,U(p.size()/w));
+    return bad;
+}
+Diff compare(const Pixels& a,const Pixels& b,U w=1,U cut=0,Layout linear=Strips,U tick=0){
     if(a.size()!=b.size())throw runtime_error("Frame size mismatch");
     Diff r; r.total=a.size();
     for(size_t i=0;i<a.size();i++){
@@ -33,7 +45,8 @@ Diff compare(const Pixels& a,const Pixels& b){
             d=max(delta,d);r.mean+=delta;
         }
         r.peak=max(r.peak,d);
-        if(d>3 || (b[i]>>24)!=255)r.bad++;
+        if(d>3)r.bad++;
+        if((b[i]>>24)!=expectedTag(U(i),w,cut,linear,tick,U(b.size()/w)))r.invalid++;
     }
     r.mean/=3.*r.total;
     return r;
@@ -48,19 +61,43 @@ struct Run {
     Device* aux;
     U k;
     vector<VkBufferCopy> parts;
-    Run(Device& a,Device* b,U share):main(a),aux(b),k(share),parts(strips(a.w,a.h,k)){}
-    // Both submissions are in flight before the first wait. The CPU copies
-    // the guest rows while the main GPU can still be working.
-    double frame(U tick){
+    Layout linear;
+    Run(Device& a,Device* b,U share,Layout pixels=Strips):main(a),aux(b),k(share),linear(pixels){
+        if(linear==Columns)parts.resize(a.h);
+        else if(linear)parts={{0,0,4ull*k}};
+        else parts=strips(a.w,a.h,k);
+    }
+    // Separate timers per device. Host assembly overlaps primary rendering.
+    double frame(U tick,Observation* obs=nullptr,Controller* ctrl=nullptr){
         auto start=Clock::now();
-        if(k)aux->render(k,true,tick);
-        main.render(k,false,tick);
+        if(linear==Columns){
+            U width=k/main.h;
+            if(!width||width>=main.w||width*main.h!=k)throw runtime_error("Bad column cut");
+            if(parts[0].size!=4ull*width)
+                for(U y=0;y<main.h;y++)
+                    parts[y]={4ull*y*width,4ull*((y+1)*main.w-width),4ull*width};
+        }else if(linear)parts[0].size=4ull*k;
+        if(k)aux->render(k,true,tick,linear);
+        main.render(k,false,tick,linear);
         if(k){
             aux->wait();
-            memcpy(main.stage.ptr,aux->stage.ptr,main.bytes*k/20);
+            auto t=Clock::now();
+            if(!main.imported)memcpy(main.stage.ptr,aux->stage.ptr,linear?4ull*k:main.bytes*k/20);
+            if(obs)obs->host=main.imported?0.:elapsed(t);
         }
         main.wait();
-        if(k)main.upload(parts);
+        if(k){
+            auto t=Clock::now();
+            main.upload(parts);
+            if(obs){
+                obs->upload=elapsed(t);
+                obs->primary=main.timings();
+                obs->secondary=aux->timings(&obs->download);
+                obs->pixels=k;
+                if(ctrl){ctrl->observe(*obs);k=ctrl->pixels;}
+                else {obs->target=proposal(main.w*main.h,*obs);obs->next=k;}
+            }
+        }
         return elapsed(start);
     }
     Stats sample(U n,U tick){
@@ -72,7 +109,7 @@ struct Run {
         // Poison both targets, so missing rows cannot inherit a good frame.
         main.clear(0);
         if(k)aux->clear(0);
-        frame(tick);return compare(ref,main.snapshot());
+        frame(tick);return compare(ref,main.snapshot(),main.w,k,linear,tick);
     }
 };
 struct Link {
@@ -84,17 +121,22 @@ Link transfer(Device& main,Device& aux,uint64_t size,U count){
     // Device local -> coherent host mapping -> memcpy -> main device local.
     vector<VkBufferCopy> copy{{0,0,size}};
     Link r{size,{}};
-    aux.clear(0xffbc5371);main.clear(0);
+    main.clear(0);
+    r.t.ms.reserve(count);
     for(U j=0;j<count+2;j++){
+        // Rotate the payload between trials so a stale copy cannot pass.
+        const U pattern=opensli::kTransportPattern ^ j;
+        aux.clear(pattern);
         auto start=Clock::now();
-        aux.begin();aux.download(size);aux.submit();aux.wait();
-        memcpy(main.stage.ptr,aux.stage.ptr,size);
+        aux.begin();aux.download(size,true);aux.submit();aux.wait();
+        if(!main.imported)memcpy(main.stage.ptr,aux.stage.ptr,size);
         main.upload(copy);
-        if(j>=2)r.t.ms.push_back(elapsed(start));
+        const double ms=elapsed(start);
+        const auto p=main.snapshot();
+        if(!opensli::copied_words_match(p.data(),p.size(),size,pattern))
+            throw runtime_error("Transfer integrity failure");
+        if(j>=2)r.t.ms.push_back(ms);
     }
-    auto p=main.snapshot();
-    for(size_t j=0;j<p.size();j++)
-        if(p[j]!=(j<size/4?0xffbc5371u:0u))throw runtime_error("Transfer integrity failure");
     return r;
 }
 struct Trial {U k;Stats time;Diff diff;};
@@ -106,12 +148,20 @@ struct Results {
     vector<Trial> trials;
     Stats solo,dual;
     vector<Diff> checks;
-    string warning;
+    string transport="staged",routeNote;
+    string warning,policy="adaptive";
+    vector<Observation> log;
+    size_t liveChecks=0,liveErrors=0;
+    bool audit=false;
+    Layout linear()const{
+        if(policy=="gvulkan"||policy=="link-columns")return Columns;
+        return policy=="strips"?Strips:Raster;
+    }
     double gain()const{return 100*(solo.med()/dual.med()-1);}
-    bool passed()const{return checks.size()==3 && all_of(checks.begin(),checks.end(),[](Diff d){return d.ok();});}
-    bool wins()const{return n>=60&&k&&hardware&&!test&&passed()&&gain()>=5.&&dual.tail()<=solo.tail();}
+    bool passed()const{return !liveErrors && checks.size()==3 && all_of(checks.begin(),checks.end(),[](Diff d){return d.ok();});}
+    bool wins()const{return !audit&&n>=60&&k&&hardware&&!test&&passed()&&gain()>=5.&&dual.tail()<=solo.tail();}
     string verdict()const{
-        if(test||!hardware)return "Functional test only";
+        if(test||!hardware||audit)return "Functional test only";
         if(!k)return b.empty()?"Single GPU baseline":"No valid split";
         if(!passed())return "Image check failed";
         if(n<60)return "Short trial only";

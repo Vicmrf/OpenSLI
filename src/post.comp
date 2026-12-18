@@ -1,0 +1,68 @@
+#version 450
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0,std430) buffer Surface { uint pixel[]; };
+// Input and previous real frames follow the full-size output in the same buffer.
+layout(push_constant) uniform Options { uint w,h,scale,flags,first,tick,unused; } p;
+uint base;
+vec3 colorAt(ivec2 xy,uint plane,vec3 fallback){
+    uvec2 q=uvec2(clamp(xy,ivec2(0),ivec2(p.w-1,p.h-1)));
+    uint pos=base+q.y*p.w+q.x;
+    // Prevent bilinear taps crossing the HUD boundary from smearing text.
+    if((pixel[pos+2u*p.w*p.h]&65535u)==32768u)return fallback;
+    return unpackUnorm4x8(pixel[pos+plane*p.w*p.h]).rgb;
+}
+vec3 bilinear(vec2 point,uint plane,vec3 fallback){
+    ivec2 q=ivec2(floor(point));
+    vec2 f=fract(point);
+    return mix(mix(colorAt(q,plane,fallback),colorAt(q+ivec2(1,0),plane,fallback),f.x),
+               mix(colorAt(q+ivec2(0,1),plane,fallback),colorAt(q+ivec2(1,1),plane,fallback),f.x),f.y);
+}
+vec3 sampleAt(ivec2 xy){
+    uvec2 q=uvec2(clamp(xy,ivec2(0),ivec2(p.w-1,p.h-1)));
+    uint pos=base+q.y*p.w+q.x;
+    vec3 cur=unpackUnorm4x8(pixel[pos]).rgb;
+    if(p.first==0 && (p.flags&12u)!=0){
+        if((p.flags&32u)!=0){
+            // Displacement from the previous to the current frame, sixteenths of a pixel.
+            int packedFlow=int(pixel[pos+2u*p.w*p.h]);
+            int dx=bitfieldExtract(packedFlow,0,16);
+            int dy=bitfieldExtract(packedFlow,16,16);
+            if(dx==-32768)return cur; // HUD or disocclusion
+            vec2 offset=vec2(dx,dy)/32.;
+            if((p.flags&8u)!=0)
+                return (bilinear(vec2(q)-offset,1u,cur)+bilinear(vec2(q)+offset,0u,cur))*.5;
+        }
+        vec3 prev=unpackUnorm4x8(pixel[pos+p.w*p.h]).rgb;
+        if((p.flags&8u)!=0)return (cur+prev)*.5;
+        // Conservative temporal smoothing in display space. Reject large changes.
+        if(length(prev-cur)<.075)cur=mix(cur,prev,.25);
+    }
+    return cur;
+}
+vec3 filtered(ivec2 q){
+    vec3 c=sampleAt(q);
+    if((p.flags&3u)!=0){
+        vec3 near=(sampleAt(q+ivec2(1,0))+sampleAt(q-ivec2(1,0))+
+                   sampleAt(q+ivec2(0,1))+sampleAt(q-ivec2(0,1)))*.25;
+        if((p.flags&2u)!=0)c=mix(c,near,.5*(1.-smoothstep(.025,.20,length(near-c))));
+        if((p.flags&1u)!=0)c+=.35*(c-near);
+    }
+    return clamp(c,0.,1.);
+}
+void main(){
+    uvec2 xy=gl_GlobalInvocationID.xy;
+    uvec2 extent=uvec2(p.w,p.h)*p.scale;
+    if(any(greaterThanEqual(xy,extent)))return;
+    base=extent.x*extent.y;
+    vec2 uv=(vec2(xy)+.5)/float(p.scale)-.5;
+    ivec2 q=ivec2(floor(uv));
+    vec3 c=filtered(q);
+    if(p.scale>1){
+        vec2 a=fract(uv);
+        c=mix(mix(c,filtered(q+ivec2(1,0)),a.x),
+              mix(filtered(q+ivec2(0,1)),filtered(q+ivec2(1,1)),a.x),a.y);
+    }
+    if((p.flags&16u)!=0)c=c*c*(3.-2.*c);
+    uint tag=1u+p.tick%127u+(((p.flags&8u)!=0)?127u:0u);
+    pixel[xy.y*extent.x+xy.x]=packUnorm4x8(vec4(c,0.))|(tag<<24);
+}

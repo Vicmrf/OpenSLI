@@ -10,3 +10,16 @@
 *.zip
 .DS_Store
 Thumbs.db
+.tools/
+__pycache__/
+*.pyc
+third_party/Vulkan-Headers/include/vulkan/*.hpp
+third_party/Vulkan-Headers/include/vulkan/*.cppm
+
+/layers/
+link-baseline*.txt
+*-nonce.bin
+*-nonce.bin.tmp
+*-replay.bin
+*.dll
+*.so

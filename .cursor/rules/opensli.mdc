@@ -1,0 +1,8 @@
+---
+description: OpenSLI development sequence and hardware validation
+alwaysApply: true
+---
+
+For OpenSLI development, read AGENTS.md, ROADMAP.md, PROGRESS.md and docs/capability-matrix.md from this checkout. The v0.2 and v0.3 preview sources are already integrated. Do not look for archives.
+
+Check the repository, branch, commit and working tree before changes. Follow the current task in ROADMAP.md, respecting any narrower user request. Report the milestone, files touched, test evidence, remaining hardware checks and next task. Keep main and release tags untouched. Never treat a same-adapter test as a dual-GPU measurement.

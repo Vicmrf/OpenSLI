@@ -1,0 +1,38 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install compilers and the Vulkan loader
+        run: sudo apt-get update && sudo apt-get install -y g++ cmake python3 libvulkan-dev glslang-tools mesa-vulkan-drivers
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --parallel
+      - name: CPU tests
+        run: ctest --test-dir build --output-on-failure -L cpu
+      - name: Vulkan self-test
+        run: ctest --test-dir build --output-on-failure -L gpu
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install glslang
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path .tools | Out-Null
+          Invoke-WebRequest -Uri https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-windows-x86_64-release.zip -OutFile .tools/glslang.zip
+          Expand-Archive -Force .tools/glslang.zip .tools/glslang
+      - name: Configure
+        run: cmake -S . -B build -A x64
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: CPU tests
+        run: ctest --test-dir build -C Release --output-on-failure -L cpu
