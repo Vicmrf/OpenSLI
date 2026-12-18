@@ -220,3 +220,27 @@ endif()
 set_target_properties(TransportTests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${OUT}")
 add_test(NAME transport_window COMMAND TransportTests WORKING_DIRECTORY "$<TARGET_FILE_DIR:TransportTests>")
 set_tests_properties(transport_window PROPERTIES LABELS gpu RUN_SERIAL TRUE)
+
+# Opt-in Starlight lighting experiment. Off by default: with the flag off no
+# target or test below exists and the default build and CTest set are unchanged.
+option(OPENSLI_STARLIGHT_EXPERIMENT "Build the opt-in offline Starlight lighting experiment tests" OFF)
+if(OPENSLI_STARLIGHT_EXPERIMENT)
+    foreach(starlight_test IN ITEMS replay replay_extended reference_scene transport_mock)
+        if(starlight_test STREQUAL "replay")
+            set(starlight_source replay_test.cpp)
+        else()
+            set(starlight_source ${starlight_test}_test.cpp)
+        endif()
+        add_executable(Starlight_${starlight_test} experimental/starlight/${starlight_source})
+        opensli_cxx(Starlight_${starlight_test})
+        target_include_directories(Starlight_${starlight_test} PRIVATE src experimental/starlight)
+        add_test(NAME starlight_${starlight_test} COMMAND Starlight_${starlight_test})
+        set_tests_properties(starlight_${starlight_test} PROPERTIES LABELS cpu)
+    endforeach()
+    if(Python3_FOUND)
+        add_test(NAME starlight_bench_py
+            COMMAND ${Python3_EXECUTABLE} -B -m unittest -v test_bench
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/experimental/starlight")
+        set_tests_properties(starlight_bench_py PROPERTIES LABELS cpu)
+    endif()
+endif()

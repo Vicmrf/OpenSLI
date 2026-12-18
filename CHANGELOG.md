@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add the opt-in offline Starlight lighting experiment on `exp/starlight-lighting` (disabled by default, `OPENSLI_STARLIGHT_EXPERIMENT=OFF`): CPU replay with stale-revision and retirement checks, a matched deterministic CPU reference scene, a mock transport backend with failure modes, and per-job p50/p95/p99 and timeout records that are never fed to the scheduler. No game bridge, GPU transport, or second-adapter result.
 - Re-arm recovery probes after a completed 20-sample window: 32 cooldown rejections plus a fresh 8-rejection streak must pass before another window opens. A slow-then-fast 120 Hz loop recovers after dropping from 9 ms to 1 ms, a continuously slow loop stays rejected, and an invalid probe sample no longer consumes its queued request.
 - Clear model-residency staleness when resident bytes fit the current capacity again after an unused reservation is released, so an already-admitted job that now fits runs its callback. A shrunk stale set is still rejected as a set.
 - Reject staged-ladder measurement for any malformed identity, duplicate canonical PCI address or UUID under a different spelling, or duplicate 5090/5080 record. Gate indices still map to the input vector in either enumeration order.

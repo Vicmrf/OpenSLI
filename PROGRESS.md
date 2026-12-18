@@ -6,6 +6,12 @@ Branch: `develop/presentation-runtime`. Do not merge to `main` or tag v1.0 from 
 
 Follow [the roadmap](ROADMAP.md). Stock NVIDIA stays the default backend. The link runs below are one RTX 5090. They are not a second-GPU, peer, or USB4 result. Loopback workers seal with AES-GCM. The nonce file is locked across writers, and the replay high-water mark is stored before a request is accepted. Non-loopback stays disabled. Helper post, a second display, and peer DMA still require physical validation.
 
+## Starlight lighting experiment (exp/starlight-lighting only)
+
+Date: 18 December 2026. Isolated worktree from `f1f47c2`; this experiment is not merged to `develop/presentation-runtime`. All evidence below is CPU simulation / Windows CPU tests with synthetic inputs. No game was run, no DLL was loaded, and no GPU, D3D12, second-adapter, USB4, or peer measurement was taken. Only one RTX 5090 is present.
+
+The kit experiment (`experimental/starlight/`, kit SHA-256 verified) is built only with `-DOPENSLI_STARLIGHT_EXPERIMENT=ON`. Direct MSVC C++17 runs: the supplied replay passed 67 CPU checks, the extended replay passed 42 checks (delayed and out-of-order completions, stale material/light revisions, reset before retirement, clock rollback, bounded queue pressure), the matched CPU reference scene passed 256 checks with identical deterministic rays on both paths, and the mock transport plus per-job records passed 22 checks. The supplied Python reader passed its 3 test groups. Release CTest with the flag OFF passed 24/24 in 81.42 seconds (the unchanged default set); with the flag ON it passed 29/29 in 85.27 seconds (24 default plus 5 starlight). Per-job summaries are bookkeeping only and were not fed to `Scheduler::observe`. Admission and physical resource retirement stay separate, and the single-owner replay is not a thread-safe broker. Phase 6 (game bridge) is deferred.
+
 ## Probe re-arm, fitting residency, and ladder identity rejection
 
 Date: 18 December 2026. Release CTest passed 24/24 in 78.65 seconds after a clean Release build in `build-cursor`. These are CPU regression tests; no new GPU, second-adapter, USB4, or peer measurement was taken, and no driver, BIOS, firmware, or security setting was changed.
