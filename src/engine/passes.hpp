@@ -27,6 +27,8 @@ struct Pass {
     std::vector<ResourceUse> uses;
 };
 
+enum class PassFinish { Absent, OnTime, Late };
+
 // In-flight render passes. Admission requires a hazard-free resource set and a
 // passing presentation-scheduler decision. Measured timing lives in Scheduler.
 class PassList {
@@ -48,13 +50,23 @@ public:
 
     // Drops the oldest pass when it matches. Returns whether completion was on time.
     bool release(const Frame& frame, Scheduler& scheduler, double now_ms) {
-        if (inflight_.empty() || !(inflight_.front().frame == frame)) return false;
+        return finish(frame, scheduler, now_ms) == PassFinish::OnTime;
+    }
+
+    // Head-only. Absent leaves the queue untouched. Late still removes the head.
+    PassFinish finish(const Frame& frame, Scheduler& scheduler, double now_ms) {
+        if (inflight_.empty() || !(inflight_.front().frame == frame)) return PassFinish::Absent;
         const bool on_time = scheduler.complete(frame, now_ms);
         inflight_.erase(inflight_.begin());
-        return on_time;
+        if (!on_time) {
+            remember_failed(frame);
+            return PassFinish::Late;
+        }
+        return PassFinish::OnTime;
     }
 
     int inflight() const { return static_cast<int>(inflight_.size()); }
+    int failed_remembered() const { return static_cast<int>(failed_.size()); }
 
     // A failed pass in any queue position releases its hazards and is not a completion.
     // A second call for the same frame returns false so the local fallback runs once.
@@ -67,7 +79,7 @@ public:
         if (it == inflight_.end()) return false;
         if (!scheduler.drop(frame)) return false;
         inflight_.erase(it);
-        failed_.push_back(frame);
+        remember_failed(frame);
         return true;
     }
 
@@ -99,19 +111,38 @@ private:
         return false;
     }
 
+    void remember_failed(const Frame& frame) {
+        if (was_failed(frame)) return;
+        if (static_cast<int>(failed_.size()) >= kFailedHistory) failed_.erase(failed_.begin());
+        failed_.push_back(frame);
+    }
+
+    static constexpr int kFailedHistory = 32;
     std::vector<Inflight> inflight_;
     std::vector<Frame> failed_;
 };
 
 struct EngineAttempt {
+    int id = -1;
+    int epoch = 0;
+    double deadline_ms = 0;
+    bool bound = false;
     bool admitted = false;
     bool remote_completed = false;
     bool fell_back = false;
 };
 
+inline bool attempt_matches(const EngineAttempt& attempt, const Frame& frame) {
+    return attempt.bound && attempt.id == frame.id && attempt.epoch == frame.epoch && attempt.deadline_ms == frame.deadline_ms;
+}
+
 inline EngineAttempt attempt_engine_pass(PassList& passes, const Pass& pass, Scheduler& scheduler, double now_ms, bool remote_failed) {
     EngineAttempt attempt;
     const Frame frame{pass.id, pass.deadline_ms, pass.epoch};
+    attempt.id = frame.id;
+    attempt.epoch = frame.epoch;
+    attempt.deadline_ms = frame.deadline_ms;
+    attempt.bound = true;
     if (!passes.admit(pass, scheduler, now_ms)) {
         attempt.fell_back = pass.local_fallback && !passes.was_failed(frame);
         return attempt;
@@ -124,12 +155,18 @@ inline EngineAttempt attempt_engine_pass(PassList& passes, const Pass& pass, Sch
     return attempt;
 }
 
-// Completion is a separate step from admission. A pass that was not admitted, or that already fell back, stays incomplete.
+// Completion is a separate step from admission. The frame must be this attempt.
+// A mismatch returns before either attempt or the queue changes. A late finish falls back once.
 inline bool complete_engine_pass(PassList& passes, const Frame& frame, Scheduler& scheduler, double now_ms, EngineAttempt& attempt) {
+    if (!attempt_matches(attempt, frame)) return false;
     if (!attempt.admitted || attempt.fell_back || attempt.remote_completed) return false;
-    if (!passes.release(frame, scheduler, now_ms)) return false;
-    attempt.remote_completed = true;
-    return true;
+    const PassFinish code = passes.finish(frame, scheduler, now_ms);
+    if (code == PassFinish::OnTime) {
+        attempt.remote_completed = true;
+        return true;
+    }
+    if (code == PassFinish::Late) attempt.fell_back = true;
+    return false;
 }
 
 }  // namespace opensli

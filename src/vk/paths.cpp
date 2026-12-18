@@ -223,6 +223,7 @@ struct HostMap {
     uint64_t device_tick = 0;
     uint64_t host_tick = 0;
     double host_ns_per_tick = 0;
+    uint64_t deviation_ns = 0;
 };
 
 bool calibrate_device(Device& device, HostMap& map) {
@@ -245,6 +246,7 @@ bool calibrate_device(Device& device, HostMap& map) {
     if (read_pair(device.d, 2, infos, ticks, &deviation) != VK_SUCCESS) return false;
     map.device_tick = ticks[0];
     map.host_tick = ticks[1];
+    map.deviation_ns = deviation;
     map.ok = true;
     return true;
 #else
@@ -398,72 +400,120 @@ OverlapReport measure_concurrent_copies(const ListedAdapter& adapter_id) {
             forward.enable_stamps();
             reverse.enable_stamps();
         }
-        HostMap forward_map;
-        HostMap reverse_map;
-        const bool mapped = stamps_available && calibrate_device(forward_dst, forward_map) && calibrate_device(reverse_dst, reverse_map);
+        HostMap forward_src_map;
+        HostMap forward_dst_map;
+        HostMap reverse_src_map;
+        HostMap reverse_dst_map;
+        const bool mapped = stamps_available && calibrate_device(forward_src, forward_src_map) &&
+                            calibrate_device(forward_dst, forward_dst_map) && calibrate_device(reverse_src, reverse_src_map) &&
+                            calibrate_device(reverse_dst, reverse_dst_map);
         constexpr VkDeviceSize kBytes = 65536;
         forward.once(kBytes, 1);
         reverse.once(kBytes, 1);
-        SplitSample forward_sample;
-        SplitSample reverse_sample;
-        std::string forward_error;
-        std::string reverse_error;
-        const auto origin = std::chrono::steady_clock::now();
-        std::thread forward_thread([&] {
-            try {
-                forward_sample = forward.once(kBytes, 2);
-            } catch (const std::exception& ex) {
-                forward_error = ex.what();
-            } catch (...) {
-                forward_error = "unknown worker exception";
+        auto overlap_ns = [](double a0, double a1, double b0, double b1) {
+            if (!(a1 > a0) || !(b1 > b0)) return 0.0;
+            const double start = a0 > b0 ? a0 : b0;
+            const double end = a1 < b1 ? a1 : b1;
+            return end > start ? end - start : 0.0;
+        };
+        const double dest_uncertainty = mapped ? static_cast<double>(forward_dst_map.deviation_ns + reverse_dst_map.deviation_ns) : 0;
+        const double source_uncertainty = mapped ? static_cast<double>(forward_src_map.deviation_ns + reverse_src_map.deviation_ns) : 0;
+        report.uncertainty_ns = dest_uncertainty > source_uncertainty ? dest_uncertainty : source_uncertainty;
+        std::vector<double> dest_percents;
+        std::vector<double> source_percents;
+        bool copies_ok = true;
+        for (int trial = 0; trial < 8; ++trial) {
+            SplitSample forward_sample;
+            SplitSample reverse_sample;
+            std::string forward_error;
+            std::string reverse_error;
+            const auto origin = std::chrono::steady_clock::now();
+            std::thread forward_thread([&, trial] {
+                try {
+                    forward_sample = forward.once(kBytes, static_cast<uint32_t>(10 + trial));
+                } catch (const std::exception& ex) {
+                    forward_error = ex.what();
+                } catch (...) {
+                    forward_error = "unknown worker exception";
+                }
+            });
+            std::thread reverse_thread([&, trial] {
+                try {
+                    reverse_sample = reverse.once(kBytes, static_cast<uint32_t>(100 + trial));
+                } catch (const std::exception& ex) {
+                    reverse_error = ex.what();
+                } catch (...) {
+                    reverse_error = "unknown worker exception";
+                }
+            });
+            forward_thread.join();
+            reverse_thread.join();
+            report.wall_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - origin).count();
+            if (!forward_error.empty() || !reverse_error.empty()) {
+                report.error = forward_error.empty() ? reverse_error : forward_error;
+                report.integrity = false;
+                report.evidence = Evidence::Unknown;
+                report.note = "A worker thread exception was captured. The process was not terminated.";
+                return report;
             }
-        });
-        std::thread reverse_thread([&] {
-            try {
-                reverse_sample = reverse.once(kBytes, 2);
-            } catch (const std::exception& ex) {
-                reverse_error = ex.what();
-            } catch (...) {
-                reverse_error = "unknown worker exception";
+            report.forward_ms = forward_sample.transfer_ms;
+            report.reverse_ms = reverse_sample.transfer_ms;
+            copies_ok = copies_ok && report.forward_ms > 0 && report.reverse_ms > 0 && report.wall_ms > 0;
+            if (!mapped) continue;
+            uint64_t forward_begin = 0, forward_end = 0, reverse_begin = 0, reverse_end = 0;
+            uint64_t source_forward_begin = 0, source_forward_end = 0, source_reverse_begin = 0, source_reverse_end = 0;
+            if (!forward.read_stamps(forward_begin, forward_end) || !reverse.read_stamps(reverse_begin, reverse_end) ||
+                !forward.read_source_stamps(source_forward_begin, source_forward_end) ||
+                !reverse.read_source_stamps(source_reverse_begin, source_reverse_end)) {
+                throw std::runtime_error("timestamp intervals were not read");
             }
-        });
-        forward_thread.join();
-        reverse_thread.join();
-        report.wall_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - origin).count();
-        if (!forward_error.empty() || !reverse_error.empty()) {
-            report.error = forward_error.empty() ? reverse_error : forward_error;
-            report.integrity = false;
-            report.evidence = Evidence::Unknown;
-            report.note = "A worker thread exception was captured. The process was not terminated.";
-            return report;
+            report.forward_begin_ns = host_ns(forward_dst_map, forward_begin);
+            report.forward_end_ns = host_ns(forward_dst_map, forward_end);
+            report.reverse_begin_ns = host_ns(reverse_dst_map, reverse_begin);
+            report.reverse_end_ns = host_ns(reverse_dst_map, reverse_end);
+            report.source_forward_begin_ns = host_ns(forward_src_map, source_forward_begin);
+            report.source_forward_end_ns = host_ns(forward_src_map, source_forward_end);
+            report.source_reverse_begin_ns = host_ns(reverse_src_map, source_reverse_begin);
+            report.source_reverse_end_ns = host_ns(reverse_src_map, source_reverse_end);
+            const double dest_ns = overlap_ns(report.forward_begin_ns, report.forward_end_ns, report.reverse_begin_ns, report.reverse_end_ns);
+            const double source_ns = overlap_ns(report.source_forward_begin_ns, report.source_forward_end_ns,
+                                                 report.source_reverse_begin_ns, report.source_reverse_end_ns);
+            dest_percents.push_back(interval_overlap_percent(report.forward_begin_ns, report.forward_end_ns,
+                                                             report.reverse_begin_ns, report.reverse_end_ns));
+            source_percents.push_back(interval_overlap_percent(report.source_forward_begin_ns, report.source_forward_end_ns,
+                                                               report.source_reverse_begin_ns, report.source_reverse_end_ns));
+            if (dest_ns > dest_uncertainty) ++report.dest_above_uncertainty;
+            if (source_ns > source_uncertainty) ++report.source_above_uncertainty;
         }
-        report.forward_ms = forward_sample.transfer_ms;
-        report.reverse_ms = reverse_sample.transfer_ms;
-        report.integrity = report.forward_ms > 0 && report.reverse_ms > 0 && report.wall_ms > 0;
-        uint64_t forward_begin = 0, forward_end = 0, reverse_begin = 0, reverse_end = 0;
-        if (mapped && forward.read_stamps(forward_begin, forward_end) && reverse.read_stamps(reverse_begin, reverse_end)) {
-            report.forward_begin_ns = host_ns(forward_map, forward_begin);
-            report.forward_end_ns = host_ns(forward_map, forward_end);
-            report.reverse_begin_ns = host_ns(reverse_map, reverse_begin);
-            report.reverse_end_ns = host_ns(reverse_map, reverse_end);
-            report.overlap_percent = interval_overlap_percent(report.forward_begin_ns, report.forward_end_ns,
-                                                              report.reverse_begin_ns, report.reverse_end_ns);
+        report.trials = static_cast<int>(dest_percents.size());
+        report.integrity = copies_ok;
+        if (mapped && report.trials == 8) {
+            report.overlap_percent = percentile(dest_percents, 0.50);
+            report.dest_overlap_p95 = percentile(dest_percents, 0.95);
+            report.source_overlap_percent = percentile(source_percents, 0.50);
+            report.source_overlap_p95 = percentile(source_percents, 0.95);
             const auto serial_origin = std::chrono::steady_clock::now();
             forward.once(kBytes, 3);
-            if (!forward.read_stamps(forward_begin, forward_end)) throw std::runtime_error("serialized timestamps were not read");
-            const double serial_forward_begin = host_ns(forward_map, forward_begin);
-            const double serial_forward_end = host_ns(forward_map, forward_end);
             reverse.once(kBytes, 4);
-            if (!reverse.read_stamps(reverse_begin, reverse_end)) throw std::runtime_error("serialized timestamps were not read");
-            const double serial_reverse_begin = host_ns(reverse_map, reverse_begin);
-            const double serial_reverse_end = host_ns(reverse_map, reverse_end);
+            uint64_t forward_begin = 0, forward_end = 0, reverse_begin = 0, reverse_end = 0;
+            if (!forward.read_stamps(forward_begin, forward_end) || !reverse.read_stamps(reverse_begin, reverse_end))
+                throw std::runtime_error("serialized timestamps were not read");
+            const double serial_forward_begin = host_ns(forward_dst_map, forward_begin);
+            const double serial_forward_end = host_ns(forward_dst_map, forward_end);
+            const double serial_reverse_begin = host_ns(reverse_dst_map, reverse_begin);
+            const double serial_reverse_end = host_ns(reverse_dst_map, reverse_end);
             report.serial_wall_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - serial_origin).count();
             report.serial_overlap_percent = interval_overlap_percent(serial_forward_begin, serial_forward_end,
                                                                      serial_reverse_begin, serial_reverse_end);
-            report.note = "Overlap is the intersection of destination-upload timestamp intervals on the host clock. "
-                          "The serial run executes the same two copies one after the other. This is not peer DMA.";
-        } else {
+            report.note = "Eight trials compare source-readback intervals and destination-upload intervals on the host clock. "
+                          "Raw overlap inside the summed calibration deviation is not counted. "
+                          "The serial run executes the same two copies one after the other. A shorter wall time is not overlapping GPU work. "
+                          "This is not peer DMA.";
+        } else if (!mapped) {
             report.note = "Timestamp intervals were not converted. No overlap percentage was invented.";
+        } else {
+            report.note = "Timestamp trials were incomplete. No overlap percentage was invented.";
+            report.integrity = false;
         }
         report.evidence = report.integrity ? Evidence::HardwareTested : Evidence::Unknown;
     } catch (const std::exception& ex) {
@@ -484,29 +534,42 @@ std::string format_overlap(const OverlapReport& report) {
         << " serial_wall_ms " << report.serial_wall_ms
         << " forward_ms " << report.forward_ms
         << " reverse_ms " << report.reverse_ms
+        << " trials " << report.trials
         << " overlap_percent " << report.overlap_percent
+        << " dest_overlap_p95 " << report.dest_overlap_p95
+        << " source_overlap_percent " << report.source_overlap_percent
+        << " source_overlap_p95 " << report.source_overlap_p95
         << " serial_overlap_percent " << report.serial_overlap_percent
+        << " uncertainty_ns " << report.uncertainty_ns
+        << " source_above_uncertainty " << report.source_above_uncertainty
+        << " dest_above_uncertainty " << report.dest_above_uncertainty
         << " evidence " << evidence_label(report.evidence)
         << " " << report.note << "\n";
     return out.str();
 }
 
-PhaseReport measure_transfer_phases(const ListedAdapter& adapter_id) {
+PhaseReport measure_transfer_phases(const ListedAdapter& adapter_id, uint32_t width, uint32_t height, uint64_t bytes, const char* label) {
     PhaseReport report;
     report.pci = adapter_id.pci;
+    report.label = label ? label : "";
+    report.bytes = bytes;
     try {
+        if (!width || !height || !bytes || bytes > static_cast<uint64_t>(width) * height * 4ull) {
+            report.error = "phase extent does not cover the payload";
+            return report;
+        }
         Instance instance;
         auto adapters = enumerate(instance.i);
         const Adapter* selected = select_adapter(adapters, adapter_id, report.error);
         if (!selected) return report;
         const Pixels code = load_shader();
-        Device source(*selected, 256, 256, 1);
-        Device destination(*selected, 256, 256, 1);
+        Device source(*selected, width, height, 1);
+        Device destination(*selected, width, height, 1);
         source.init(code);
         destination.init(code);
         report.same_adapter = true;
         CopyProbe probe(destination, source, false, 1);
-        const PhaseTiming timing = probe.run_phases(65536, 100);
+        const PhaseTiming timing = probe.run_phases(bytes, 100);
         report.samples = timing.samples;
         report.parts_sum = timing.parts_sum;
         report.readback_p50 = timing.readback_p50;
@@ -544,7 +607,9 @@ PhaseReport measure_transfer_phases(const ListedAdapter& adapter_id) {
 std::string format_phases(const PhaseReport& report) {
     std::ostringstream out;
     if (!report.error.empty()) out << "phase_timing_error " << report.error << "\n";
-    out << "phase_timing samples " << report.samples
+    out << "phase_timing label " << report.label
+        << " bytes " << report.bytes
+        << " samples " << report.samples
         << " pci " << report.pci
         << " same_adapter " << (report.same_adapter ? "yes" : "no")
         << " parts_sum " << (report.parts_sum ? "yes" : "no")
@@ -555,7 +620,32 @@ std::string format_phases(const PhaseReport& report) {
         << " validation_p50 " << report.validation_p50 << " validation_p95 " << report.validation_p95
         << " validation_p99 " << report.validation_p99
         << " evidence " << evidence_label(report.evidence)
-        << " pattern fill excluded; 65536-byte same-adapter staged copy\n";
+        << " pattern fill excluded; same-adapter staged copy\n";
+    return out.str();
+}
+
+FramePhaseSet measure_frame_phases(const ListedAdapter& adapter) {
+    FramePhaseSet set;
+    const struct Row { const char* label; uint32_t width; uint32_t height; } rows[] = {
+        {"720p", 1280, 720},
+        {"1080p", 1920, 1080},
+        {"1440p", 2560, 1440},
+        {"4k", 3840, 2160},
+    };
+    for (const auto& row : rows) {
+        const uint64_t bytes = static_cast<uint64_t>(row.width) * row.height * 4ull;
+        PhaseReport report = measure_transfer_phases(adapter, row.width, row.height, bytes, row.label);
+        if (!report.error.empty() && set.error.empty()) set.error = report.error;
+        set.frames.push_back(std::move(report));
+    }
+    return set;
+}
+
+std::string format_frame_phases(const FramePhaseSet& set) {
+    std::ostringstream out;
+    if (!set.error.empty()) out << "frame_phase_error " << set.error << "\n";
+    out << "frame_phases 720p 1080p 1440p 4k rgba8; 4k is a byte count and not an HDR mode\n";
+    for (const auto& frame : set.frames) out << format_phases(frame);
     return out.str();
 }
 
@@ -901,11 +991,24 @@ MovingScene measure_moving_scene(uint32_t width, uint32_t height, int frames, in
     }
     int previous_budget = -1;
     Pixels previous_budget_image;
+    scene.budget_trace.estimate_ms = scheduler.estimate();
+    scene.budget_trace.transfer_p95_ms = scheduler.path_p95(0);
+    scene.budget_trace.process_p95_ms = scheduler.path_p95(1);
+    scene.budget_trace.present_p95_ms = scheduler.path_p95(2);
+    scene.budget_trace.samples = scheduler.sample_count();
     for (int i = 0; i < frames; ++i) {
         const auto image = frame_at(i);
         const auto start = Clock::now();
         const Frame ticket{i, budget, scheduler.epoch()};
+        const double predicted = scheduler.estimate() * (static_cast<double>(scheduler.pending()) + 1.0);
+        const bool estimate_blocks = !(0.0 + predicted <= budget);
+        const bool capacity_blocks = scheduler.pending() >= scheduler.capacity();
         const bool admitted = scheduler.admit(ticket, 0);
+        if (!admitted) {
+            if (capacity_blocks) ++scene.budget_trace.rejected_capacity;
+            else if (estimate_blocks) ++scene.budget_trace.rejected_estimate;
+            else ++scene.budget_trace.rejected_other;
+        }
         Pixels posted;
         if (admitted) posted = sharpen(image, i);
         const auto ready = Clock::now();
@@ -913,7 +1016,12 @@ MovingScene measure_moving_scene(uint32_t width, uint32_t height, int frames, in
         const Pixels* budget_prior = previous_budget < 0 ? nullptr : &previous_budget_image;
         const bool accepted = admitted && content_ok(posted, image, i, previous_budget, budget_prior);
         const bool use_post = accepted && spent + scheduler.path_p95(2) <= budget;
-        if (admitted && !accepted) scene.output_ok = false;
+        if (admitted && !accepted) {
+            scene.output_ok = false;
+            ++scene.budget_trace.content_reject;
+        } else if (admitted && !use_post) {
+            ++scene.budget_trace.present_guard;
+        }
         if (use_post) {
             previous_budget = processed_tag_index(posted);
             previous_budget_image = posted;
@@ -936,6 +1044,7 @@ MovingScene measure_moving_scene(uint32_t width, uint32_t height, int frames, in
             if (elapsed > budget) ++scene.cycles.native_late;
         }
     }
+    scene.budget_trace.final_estimate_ms = scheduler.estimate();
     int previous_mixed = -1;
     Pixels previous_mixed_image;
     for (int i = 0; i < 4; ++i) {

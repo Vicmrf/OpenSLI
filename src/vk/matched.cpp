@@ -85,6 +85,18 @@ std::string format_moving_scene(const MovingScene& scene) {
         << " order_ok " << (scene.order_ok ? "yes" : "no")
         << " output_ok " << (scene.output_ok ? "yes" : "no")
         << " mixed_checked " << scene.mixed_checked << "\n"
+        << "budget_trace samples " << scene.budget_trace.samples
+        << " estimate_ms " << scene.budget_trace.estimate_ms
+        << " final_estimate_ms " << scene.budget_trace.final_estimate_ms
+        << " transfer_p95_ms " << scene.budget_trace.transfer_p95_ms
+        << " process_p95_ms " << scene.budget_trace.process_p95_ms
+        << " present_p95_ms " << scene.budget_trace.present_p95_ms
+        << " rejected_estimate " << scene.budget_trace.rejected_estimate
+        << " rejected_capacity " << scene.budget_trace.rejected_capacity
+        << " rejected_other " << scene.budget_trace.rejected_other
+        << " content_reject " << scene.budget_trace.content_reject
+        << " present_guard " << scene.budget_trace.present_guard
+        << "\n"
         << format_matched_present(scene.cycles);
     return out.str();
 }

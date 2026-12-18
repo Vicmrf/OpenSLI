@@ -28,6 +28,7 @@ struct ServiceJob {
     bool completed = false;
     bool cancelled = false;
     bool preempted = false;
+    bool over_budget = false;
 };
 
 // Presentation work is always selected before inference.
@@ -106,22 +107,40 @@ public:
         return AdmitCode::Ok;
     }
 
-    // Runs an inference task that has already been admitted. The hook runs before each chunk.
-    // A cancel flag or a queued presentation stops the job. A stopped job is not a completion.
+    // Runs an inference task that has already been admitted. Queue-wide cancellation is
+    // checked before any chunk. The hook may set a per-job flag or queue presentation;
+    // those are checked before the chunk is counted. Extra chunks must fit the remaining
+    // byte, time, and model budgets. A stopped job is not a completion.
     template <class Hook>
     ServiceJob execute(const Task& task, int chunks, const std::atomic<bool>* cancel, Hook&& between) {
         ServiceJob job;
         if (task.kind != JobClass::Inference || chunks < 1) return job;
+        if (cancelled_ || (cancel && cancel->load())) {
+            job.cancelled = true;
+            return job;
+        }
         job.admitted = true;
         for (int step = 0; step < chunks; ++step) {
             between(step);
-            if (cancel && cancel->load()) {
+            if (cancelled_ || (cancel && cancel->load())) {
                 job.cancelled = true;
                 return job;
             }
             if (!present_.empty()) {
                 job.preempted = true;
                 return job;
+            }
+            if (step > 0) {
+                const bool time_over = used_ms_ + task.estimate_ms > budget_.frame_ms;
+                const bool frame_over = used_bytes_ > budget_.bytes || task.bytes > budget_.bytes - used_bytes_;
+                const bool model_over = resident_ > model_bytes_ || task.bytes > model_bytes_ - resident_;
+                if (time_over || frame_over || model_over) {
+                    job.over_budget = true;
+                    return job;
+                }
+                used_ms_ += task.estimate_ms;
+                used_bytes_ += task.bytes;
+                resident_ += task.bytes;
             }
             ++job.finished;
         }

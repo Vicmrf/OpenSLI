@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Bind each engine attempt to its frame, fall back once when that remote pass finishes late, and stop a service job on queue-wide cancellation before the next chunk. Record why a moving-scene frame misses its deadline without changing the safety thresholds.
+- Report 100-sample phase percentiles for 720p, 1080p, 1440p, and 4K RGBA8, and compare source and destination timestamp intervals across repeated trials with calibration uncertainty. Walk read-only PCI ancestors by hardware id. A 5090 plus 5080 commissioning check stays pending until both adapters are present.
 - Time source readback, host copy, destination upload, and validation separately, and report timestamp overlap instead of inferring it from wall time. A non-head pass failure releases its hazard once. One adapter list is shared by discovery and measurement.
 - Lock the nonce file across writers and persist the replay high-water mark. Cancel a running service job when presentation is queued. Read the GPU endpoint link property under load without changing firmware.
 - Keep the Windows clock header out of the Linux transport build.

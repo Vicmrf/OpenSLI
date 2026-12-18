@@ -6,6 +6,52 @@ Branch: `develop/presentation-runtime`. Do not merge to `main` or tag v1.0 from 
 
 Follow [the roadmap](ROADMAP.md). Stock NVIDIA stays the default backend. The link runs below are one RTX 5090. They are not a second-GPU, peer, or USB4 result. Loopback workers seal with AES-GCM. The nonce file is locked across writers, and the replay high-water mark is stored before a request is accepted. Non-loopback stays disabled. Helper post, a second display, and peer DMA still require physical validation.
 
+## Bound attempts, frame phases, and the ancestor walk
+
+Date: 17 December 2026. `GpuTests` passed and wrote `results/gpu-checks-2026-12-17.txt`. No firmware, driver, BIOS, or security setting was changed. This is one RTX 5090 at `0000:01:00.0`. Power and input-to-photon are not instrumented.
+
+An engine attempt stores the frame id, epoch, and deadline from admission. Completion of a different frame returns before either attempt or the queue changes. A late finish of the bound frame removes that pass, sets fallback once, and does not mark it completed. A second completion, a later attempt of the same frame, a cancelled pass, and a completion that is not the queue head do not fall back again. Failed-pass history keeps the newest 32 frames. These are CPU tests.
+
+`ServiceQueue::execute` checks queue-wide cancellation before the first chunk. A per-job flag or a queued presentation still stops the job before the chunk is counted. A later chunk that would exceed the byte, time, or model budget stops without being a success. One `cmd.exe /c echo` ran inside an admitted job. A queue that was already cancelled did not start that command. llama.cpp stays unconfigured, and ComfyUI workflow submission stays disabled.
+
+The moving-scene fallback is the existing deadline rule. Training records 20 full cycles, then `estimate()` is that p95 plus the 1 ms margin. In this run the 60 Hz estimate was 18.1399 ms against a 16.6667 ms budget, and the 120 Hz estimate was 19.7182 ms against an 8.33333 ms budget. The transfer component of the training sample is 0 because the observation passes transfer as 0; the estimate matches the primary-cycle p95 plus the margin (17.1399 + 1 and 18.7182 + 1). Every processed frame was `rejected_estimate`. None were admitted, so the budget loop did not add samples and the final estimate stayed equal to the training estimate. Capacity, content, and present-p95 rejects were 0. The 5% gate, the 20-sample rule, the margin, and `admit()` were not changed. An earlier run that processed 20 frames on time is a separate measurement. Identity and order still passed. This is not a speedup.
+
+The 65536-byte table in the section below is unchanged. A later 100-sample run of that same instrument, and a new 100-sample instrument whose device matches the frame, are below. Pattern fill and tail clear stay outside the clocks. Same adapter, peer off, hardware-tested. The 4K row is an RGBA8 byte count, not an HDR mode.
+
+| Study | Phase | p50 (ms) | p95 (ms) | p99 (ms) |
+| --- | --- | --- | --- | --- |
+| 65536 bytes | Source readback | 0.7907 | 1.43235 | 2.04432 |
+| 65536 bytes | Host copy | 0.0024 | 0.004115 | 0.005379 |
+| 65536 bytes | Destination upload | 0.88 | 1.78806 | 1.9893 |
+| 65536 bytes | Transfer sum | 1.79725 | 2.49663 | 3.00274 |
+| 65536 bytes | Validation | 0.72295 | 1.64233 | 2.40928 |
+| 720p, 3686400 bytes | Source readback | 1.6859 | 2.69402 | 3.03576 |
+| 720p, 3686400 bytes | Host copy | 0.1615 | 0.212035 | 0.258654 |
+| 720p, 3686400 bytes | Destination upload | 1.9284 | 3.00583 | 4.327 |
+| 720p, 3686400 bytes | Transfer sum | 3.5009 | 5.32292 | 10.3459 |
+| 720p, 3686400 bytes | Validation | 2.09685 | 3.39505 | 5.60047 |
+| 1080p, 8294400 bytes | Source readback | 2.8301 | 5.57985 | 6.16784 |
+| 1080p, 8294400 bytes | Host copy | 0.4063 | 0.510625 | 0.725479 |
+| 1080p, 8294400 bytes | Destination upload | 2.78525 | 4.84412 | 10.8856 |
+| 1080p, 8294400 bytes | Transfer sum | 6.2527 | 9.66899 | 14.5049 |
+| 1080p, 8294400 bytes | Validation | 3.74585 | 5.67451 | 6.39484 |
+| 1440p, 14745600 bytes | Source readback | 5.32495 | 7.80262 | 8.7382 |
+| 1440p, 14745600 bytes | Host copy | 0.667 | 0.7901 | 0.867788 |
+| 1440p, 14745600 bytes | Destination upload | 4.74675 | 6.68715 | 7.72307 |
+| 1440p, 14745600 bytes | Transfer sum | 10.9441 | 13.2668 | 22.3025 |
+| 1440p, 14745600 bytes | Validation | 6.03205 | 8.41147 | 9.91175 |
+| 4K RGBA8, 33177600 bytes | Source readback | 10.8739 | 13.5257 | 15.1582 |
+| 4K RGBA8, 33177600 bytes | Host copy | 1.49425 | 1.90175 | 1.99863 |
+| 4K RGBA8, 33177600 bytes | Destination upload | 10.8611 | 14.2039 | 15.542 |
+| 4K RGBA8, 33177600 bytes | Transfer sum | 23.4087 | 27.9125 | 29.5198 |
+| 4K RGBA8, 33177600 bytes | Validation | 12.9368 | 15.2258 | 20.3242 |
+
+Eight trials compared source-readback intervals and destination-upload intervals. Both raw overlap medians and p95s were 0%, and the serialized run was 0%. Combined calibration uncertainty was 3616 ns. No trial's intersection exceeded that band, so none were counted as overlap. Concurrent wall time was 5.9214 ms and serial wall time was 9.2557 ms. The shorter wall time is not overlapping GPU work. Peer DMA was not used. One calibrated pair in the same run was device delta 3264 ns, host delta 3200 ns, max deviation 1600 ns, period 1 ns. That is not input-to-photon.
+
+Under orbit load, `nvidia-smi -q` and `--query-gpu` read generation 5 and width 2 at `2026/12/17 20:08:50.125` (94% utilization) and `2026/12/17 20:08:50.465` (96%). The GPU endpoint Windows property agreed: vendor 10DE, device 2B85, speed code 5, width 2, maximum width 16. The walk visited five ancestors. The parent is vendor 1022, device 14DB, and it did not expose the link property. The later nodes were ACPI PNP0A08, ACPI_HAL PNP0C08, ROOT\ACPI_HAL, and HTREE\ROOT. No ancestor reported a width, so upstream hops stayed 0. This is detected, not a USB4 attribution, and not a peer result.
+
+The dual-adapter commissioning check saw one NVIDIA adapter and stayed pending. The AOOSTAR AG03 was not detected. Distinct 5090 and 5080 records are allowed to be measured by a CPU test; same-PCI records are rejected. Neither case is a hardware measurement.
+
 ## Phase clocks, overlap, and the upstream bridge
 
 Date: 17 December 2026. `GpuTests` passed. No firmware, driver, or security setting was changed. This is one RTX 5090 at `0000:01:00.0`.

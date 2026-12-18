@@ -101,6 +101,7 @@ struct PortLink {
     StockField max_speed;
     StockField max_width;
     int generation = 0;
+    std::string hardware_id;
 };
 
 struct LinkPhaseReport {
@@ -112,12 +113,15 @@ struct LinkPhaseReport {
     PortLink parent_port;
     PortLink upstream_port;
     int upstream_hops = 0;
+    int ancestors_walked = 0;
+    std::string ancestor_ids;
     std::string port_note;
     std::string note;
     std::string error;
 };
 
-void read_upstream_link(const std::string& pci, PortLink& gpu, PortLink& parent, PortLink& upstream, int& hops);
+void read_upstream_link(const std::string& pci, PortLink& gpu, PortLink& parent, PortLink& upstream, int& hops,
+                        std::string& ancestors, int& walked);
 
 StockSnapshot read_stock_nvidia(const std::vector<ExternalGpuId>& vulkan, const std::string& baseline_path = {}, int prefer = 0);
 LinkSample read_link_sample(const std::string& pci);
@@ -203,7 +207,8 @@ LinkPhaseReport measure_link_phases(const std::string& pci, Busy&& busy) {
         return report;
     }
     report.during = read_nvidia_link(pci);
-    read_upstream_link(pci, report.gpu_port, report.parent_port, report.upstream_port, report.upstream_hops);
+    read_upstream_link(pci, report.gpu_port, report.parent_port, report.upstream_port, report.upstream_hops,
+                       report.ancestor_ids, report.ancestors_walked);
     report.load_checks.push_back(read_link_sample(pci));
     std::this_thread::sleep_for(std::chrono::milliseconds(250));
     report.load_checks.push_back(read_link_sample(pci));

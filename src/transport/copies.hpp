@@ -152,8 +152,13 @@ public:
             throw runtime_error("Transfer integrity failure at copy " + to_string(sequence));
         return ms;
     }
-    void enable_stamps() { destination.enable_stamps(); }
-    bool read_stamps(uint64_t& begin, uint64_t& end) const { return destination.read_stamps(begin, end); }
+    void enable_stamps() {
+        source.enable_stamps();
+        destination.enable_stamps();
+    }
+    bool read_source_stamps(uint64_t& begin, uint64_t& end) const { return source.read_stamps(begin, end); }
+    bool read_destination_stamps(uint64_t& begin, uint64_t& end) const { return destination.read_stamps(begin, end); }
+    bool read_stamps(uint64_t& begin, uint64_t& end) const { return read_destination_stamps(begin, end); }
     // Pattern fill and tail clear are untimed. The five clocks are source readback,
     // host memcpy, destination upload, their sum, and validation readback.
     SplitSample split(VkDeviceSize bytes, U sequence) {
@@ -173,8 +178,10 @@ public:
         SplitSample sample;
         const auto readback_origin = Clock::now();
         auto readback = source.begin();
+        source.mark(readback, 0);
         vkCmdCopyBuffer(readback, source.local.b, shared ? imported.source() : source.stage.b, 1, &region);
         barrier(readback, true);
+        source.mark(readback, 1);
         source.submit();
         source.wait();
         sample.readback_ms = elapsed(readback_origin);
@@ -328,7 +335,8 @@ public:
         return timing;
     }
     void enable_stamps() { slots[0]->enable_stamps(); }
-    bool read_stamps(uint64_t& begin, uint64_t& end) const { return slots[0]->read_stamps(begin, end); }
+    bool read_stamps(uint64_t& begin, uint64_t& end) const { return slots[0]->read_destination_stamps(begin, end); }
+    bool read_source_stamps(uint64_t& begin, uint64_t& end) const { return slots[0]->read_source_stamps(begin, end); }
     // One measured copy. Pattern fill and tail clear stay outside the phase clocks.
     SplitSample once(VkDeviceSize bytes, U sequence) {
         if (!bytes || bytes > capacity || bytes % 4) throw invalid_argument("invalid transport sample size or count");

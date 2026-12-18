@@ -18,6 +18,7 @@
 #include "../transport/select.hpp"
 #include "../transport/identity.hpp"
 #include "../transport/summary.hpp"
+#include "../transport/commission.hpp"
 #include "../service/process.hpp"
 #ifdef _WIN32
 #include "../net/seal.hpp"
@@ -270,9 +271,63 @@ void test_service_and_passes() {
     EngineAttempt ran = attempt_engine_pass(engine_list, engine_pass, engine, 0, false);
     expect(ran.admitted && !ran.remote_completed && !ran.fell_back && engine_list.inflight() == 1, "admission is not completion");
     const Frame held{8, 1000, 0};
+    expect(ran.bound && ran.id == 8 && ran.epoch == 0 && ran.deadline_ms == 1000, "the attempt is bound to its frame");
     expect(complete_engine_pass(engine_list, held, engine, 1, ran) && ran.remote_completed && engine_list.inflight() == 0,
            "completion is a separate step");
     expect(!complete_engine_pass(engine_list, held, engine, 1, ran), "completion does not run twice");
+
+    engine_pass.id = 11;
+    EngineAttempt late = attempt_engine_pass(engine_list, engine_pass, engine, 0, false);
+    const Frame late_frame{11, 1000, 0};
+    expect(late.bound && late.admitted && !late.fell_back && late.id == 11, "a late candidate stays bound");
+    expect(!complete_engine_pass(engine_list, late_frame, engine, 5000, late) && late.fell_back && !late.remote_completed &&
+               engine_list.inflight() == 0,
+           "a late remote pass falls back once");
+    expect(!complete_engine_pass(engine_list, late_frame, engine, 5000, late) && late.fell_back && !late.remote_completed,
+           "a duplicate late completion does not fall back again");
+    const EngineAttempt late_again = attempt_engine_pass(engine_list, engine_pass, engine, 0, false);
+    expect(!late_again.admitted && !late_again.fell_back, "the late frame is not fallen back a second time");
+
+    engine_pass.id = 12;
+    EngineAttempt cancelled_pass = attempt_engine_pass(engine_list, engine_pass, engine, 0, true);
+    expect(cancelled_pass.bound && cancelled_pass.fell_back && !cancelled_pass.remote_completed, "cancellation falls back when the pass fails");
+    expect(!complete_engine_pass(engine_list, Frame{12, 1000, 0}, engine, 1, cancelled_pass) && cancelled_pass.fell_back &&
+               !cancelled_pass.remote_completed,
+           "a cancelled pass is not completed later");
+
+    engine_pass.id = 13;
+    engine_pass.uses = {{13, true}};
+    EngineAttempt head_attempt = attempt_engine_pass(engine_list, engine_pass, engine, 0, false);
+    engine_pass.id = 14;
+    engine_pass.uses = {{14, true}};
+    EngineAttempt tail_attempt = attempt_engine_pass(engine_list, engine_pass, engine, 0, false);
+    expect(head_attempt.admitted && tail_attempt.admitted && engine_list.inflight() == 2, "two bound passes stay in order");
+    expect(!complete_engine_pass(engine_list, Frame{14, 1000, 0}, engine, 1, tail_attempt) && !tail_attempt.remote_completed &&
+               !tail_attempt.fell_back && engine_list.inflight() == 2,
+           "a reordered completion leaves the head in place");
+    expect(!complete_engine_pass(engine_list, Frame{14, 1000, 0}, engine, 1, head_attempt) && !head_attempt.remote_completed &&
+               !head_attempt.fell_back && !tail_attempt.remote_completed && engine_list.inflight() == 2,
+           "a mismatched frame mutates neither attempt");
+    expect(complete_engine_pass(engine_list, Frame{13, 1000, 0}, engine, 1, head_attempt) && head_attempt.remote_completed,
+           "the head completes in order");
+    expect(complete_engine_pass(engine_list, Frame{14, 1000, 0}, engine, 1, tail_attempt) && tail_attempt.remote_completed &&
+               engine_list.inflight() == 0,
+           "the later pass completes after the head");
+
+    Scheduler history(2, 0);
+    for (int i = 0; i < 20; ++i) history.observe(1, 0, 0);
+    PassList remembered;
+    Pass sample = thin;
+    sample.local_p95_ms = 106;
+    sample.deadline_ms = 10000;
+    for (int i = 0; i < 40; ++i) {
+        sample.id = i + 1;
+        sample.uses = {{100 + i, true}};
+        expect(remembered.admit(sample, history, 0), "a failed-history sample admits");
+        expect(remembered.fail(Frame{sample.id, sample.deadline_ms, 0}, history), "a failed-history sample is recorded");
+    }
+    expect(remembered.failed_remembered() == 32, "failed pass history stays bounded");
+    expect(!remembered.fail(Frame{40, 10000, 0}, history), "the newest failure is still remembered");
 
     Scheduler order(2, 0);
     for (int i = 0; i < 20; ++i) order.observe(100, 0, 0);
@@ -327,6 +382,27 @@ void test_service_and_passes() {
            "presentation preempts the running inference");
     Task presentation;
     expect(preempt.next(presentation) == AdmitCode::Ok && presentation.id == 31, "the presentation still runs");
+
+    ServiceQueue wide(Budget{100, 1000});
+    wide.cancel();
+    int wide_calls = 0;
+    const ServiceJob blocked = wide.execute(Task{JobClass::Inference, 1, 1, 40}, 4, nullptr, [&](int) { ++wide_calls; });
+    expect(blocked.cancelled && !blocked.admitted && !blocked.completed && blocked.finished == 0 && wide_calls == 0,
+           "queue cancellation finishes no chunk");
+    ServiceQueue during(Budget{100, 1000});
+    const ServiceJob queue_mid = during.execute(Task{JobClass::Inference, 1, 1, 41}, 4, nullptr, [&](int step) {
+        if (step == 1) during.cancel();
+    });
+    expect(queue_mid.admitted && queue_mid.cancelled && !queue_mid.completed && queue_mid.finished == 1,
+           "queue cancellation stops the running job");
+    ServiceQueue tight(Budget{100, 5});
+    expect(tight.push(Task{JobClass::Inference, 2, 2, 51}) == AdmitCode::Ok, "queue a bounded job");
+    Task chunk;
+    expect(tight.next(chunk) == AdmitCode::Ok, "admit the bounded job");
+    int steps = 0;
+    const ServiceJob bounded = tight.execute(chunk, 4, nullptr, [&](int) { ++steps; });
+    expect(bounded.admitted && bounded.over_budget && !bounded.completed && !bounded.cancelled && bounded.finished == 2 && steps == 3,
+           "a later chunk stops before it exceeds the byte budget");
 }
 
 void test_orchestration() {
@@ -598,6 +674,18 @@ void test_process_bridge() {
     std::atomic<bool> cancel{true};
     ProcessResult stopped = run_bounded(L"C:\\Windows\\System32\\cmd.exe", L"cmd.exe /c ping -n 30 127.0.0.1", 5000, 4096, &cancel);
     expect(stopped.ran && stopped.cancelled && !stopped.timed_out, "an explicit cancel stops the child");
+    ServiceQueue application(Budget{5000, 1000000});
+    int ran = 0;
+    const ServiceJob done = application.execute(Task{JobClass::Inference, 10, 32, 70}, 1, nullptr, [&](int) {
+        ProcessResult echo = run_bounded(L"C:\\Windows\\System32\\cmd.exe", L"cmd.exe /c echo opensli-job", 3000, 4096);
+        if (echo.ran && echo.output.find("opensli-job") != std::string::npos) ++ran;
+    });
+    expect(done.completed && done.finished == 1 && ran == 1, "a bounded application command runs inside the service job");
+    ServiceQueue refused(Budget{5000, 1000000});
+    refused.cancel();
+    int spawned = 0;
+    const ServiceJob skipped = refused.execute(Task{JobClass::Inference, 10, 32, 71}, 1, nullptr, [&](int) { ++spawned; });
+    expect(skipped.cancelled && skipped.finished == 0 && spawned == 0, "queue cancellation runs no application command");
     ProcessResult remote = probe_comfy("http://example.com/prompt", 200);
     expect(remote.error.find("127.0.0.1") != std::string::npos, "comfy stays on loopback");
     LoopbackServer server("{\"status\":\"ok\"}", "<p>ok</p>");
@@ -1305,6 +1393,22 @@ void test_identity_and_percentiles() {
            "the same index is a different adapter after a reorder");
     expect(find_adapter(amd_first, "0000:01:00.0", "wrong") < 0, "a UUID mismatch is not a match");
     expect(adapter_at(amd_first, 9) == nullptr, "an index outside the list is absent");
+
+    CommissionAdapter only{"NVIDIA GeForce RTX 5090", "0000:01:00.0", "uuid-5090", 0x10DE};
+    const CommissionDecision absent = commission_pair({only});
+    expect(absent.pending && !absent.ready && absent.reason.find("not connected") != std::string::npos,
+           "one adapter stays pending");
+    CommissionAdapter same_pci{"NVIDIA GeForce RTX 5080", "0000:01:00.0", "uuid-5080", 0x10DE};
+    const CommissionDecision collided = commission_pair({only, same_pci});
+    expect(!collided.pending && !collided.ready && !collided.distinct, "the same PCI is not a second adapter");
+    CommissionAdapter secondary{"NVIDIA GeForce RTX 5080", "0000:65:00.0", "uuid-5080", 0x10DE};
+    const CommissionDecision ready = commission_pair({only, secondary});
+    expect(ready.ready && ready.distinct && !ready.pending && ready.reason.find("unverified") != std::string::npos,
+           "distinct 5090 and 5080 records can be measured");
+    CommissionAdapter other{"NVIDIA GeForce RTX 5070", "0000:02:00.0", "uuid-5070", 0x10DE};
+    const CommissionDecision wrong_pair = commission_pair({only, other});
+    expect(wrong_pair.pending && !wrong_pair.ready && wrong_pair.reason.find("not both present") != std::string::npos,
+           "a different product pair stays pending");
 }
 
 int main() {

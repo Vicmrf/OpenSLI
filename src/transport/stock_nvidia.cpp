@@ -21,6 +21,22 @@ namespace {
 constexpr int kQueryBoundMs = 20000;
 constexpr size_t kQueryBoundBytes = 1024 * 1024;
 
+std::string hardware_id(DEVINST node) {
+    wchar_t id[MAX_DEVICE_ID_LEN] = {};
+    if (CM_Get_Device_IDW(node, id, MAX_DEVICE_ID_LEN, 0) != CR_SUCCESS) return {};
+    std::wstring wide(id);
+    const auto slash = wide.find_last_of(L'\\');
+    const auto first = wide.find(L'\\');
+    if (slash != std::wstring::npos && first != std::wstring::npos && slash != first) wide.resize(slash);
+    std::string narrow;
+    narrow.reserve(wide.size());
+    for (wchar_t ch : wide) {
+        if (ch < 32 || ch > 126) return {};
+        narrow.push_back(static_cast<char>(ch));
+    }
+    return narrow;
+}
+
 std::string trim(std::string text) {
     while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) text.erase(text.begin());
     while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) text.pop_back();
@@ -464,11 +480,14 @@ LinkSample read_link_sample(const std::string& pci) {
     return sample;
 }
 
-void read_upstream_link(const std::string& pci, PortLink& gpu, PortLink& parent, PortLink& upstream, int& hops) {
+void read_upstream_link(const std::string& pci, PortLink& gpu, PortLink& parent, PortLink& upstream, int& hops,
+                        std::string& ancestors, int& walked_out) {
     gpu = PortLink{};
     parent = PortLink{};
     upstream = PortLink{};
     hops = 0;
+    ancestors.clear();
+    walked_out = 0;
     gpu.role = "gpu";
     parent.role = "parent";
     upstream.role = "upstream";
@@ -515,6 +534,7 @@ void read_upstream_link(const std::string& pci, PortLink& gpu, PortLink& parent,
         return value != 0;
     };
     auto fill = [&](DEVINST target, PortLink& link) {
+        link.hardware_id = hardware_id(target);
         ULONG speed = 0;
         ULONG width = 0;
         if (!read_link(target, speed_key, speed) || !read_link(target, width_key, width)) {
@@ -549,6 +569,7 @@ void read_upstream_link(const std::string& pci, PortLink& gpu, PortLink& parent,
     bool found_upstream = false;
     int matched_hop = 0;
     int walked = 0;
+    ancestors.clear();
     for (int guard = 0; guard < 8; ++guard) {
         DEVINST next = 0;
         if (CM_Get_Parent(&next, current, 0) != CR_SUCCESS) break;
@@ -556,6 +577,10 @@ void read_upstream_link(const std::string& pci, PortLink& gpu, PortLink& parent,
         PortLink candidate;
         candidate.role = walked == 1 ? "parent" : "upstream";
         fill(next, candidate);
+        if (!candidate.hardware_id.empty()) {
+            if (!ancestors.empty()) ancestors += " > ";
+            ancestors += candidate.hardware_id;
+        }
         if (walked == 1) parent = candidate;
         if (!found_upstream && candidate.width.known) {
             upstream = candidate;
@@ -565,6 +590,7 @@ void read_upstream_link(const std::string& pci, PortLink& gpu, PortLink& parent,
         }
         current = next;
     }
+    walked_out = walked;
     hops = found_upstream ? matched_hop : 0;
     if (!found_upstream) {
         upstream.role = "upstream";
@@ -754,6 +780,7 @@ std::string format_link_phases(const LinkPhaseReport& report) {
             << " max_speed " << (link.max_speed.known ? std::to_string(link.max_speed.value) : "unknown")
             << " max_width " << (link.max_width.known ? std::to_string(link.max_width.value) : "unknown")
             << " evidence " << evidence_label(link.width.known ? link.width.evidence : Evidence::Unknown);
+        if (!link.hardware_id.empty()) out << " hw " << link.hardware_id;
         if (!link.error.empty()) out << " error " << link.error;
         out << "\n";
     };
@@ -766,8 +793,11 @@ std::string format_link_phases(const LinkPhaseReport& report) {
         << " max_speed " << (report.upstream_port.max_speed.known ? std::to_string(report.upstream_port.max_speed.value) : "unknown")
         << " max_width " << (report.upstream_port.max_width.known ? std::to_string(report.upstream_port.max_width.value) : "unknown")
         << " evidence " << evidence_label(report.upstream_port.width.known ? report.upstream_port.width.evidence : Evidence::Unknown);
+    if (!report.upstream_port.hardware_id.empty()) out << " hw " << report.upstream_port.hardware_id;
     if (!report.upstream_port.error.empty()) out << " error " << report.upstream_port.error;
     out << "\n";
+    out << "link_ancestors walked " << report.ancestors_walked
+        << " ids " << (report.ancestor_ids.empty() ? "unknown" : report.ancestor_ids) << "\n";
     if (!report.port_note.empty()) out << report.port_note << "\n";
     out << report.note << "\n";
     return out.str();

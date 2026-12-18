@@ -112,6 +112,8 @@ int main(int argc, char** argv) {
             std::cout << opensli::format_ladder(ladder);
             const opensli::PhaseReport transfer_phases = opensli::measure_transfer_phases(source);
             std::cout << opensli::format_phases(transfer_phases);
+            const opensli::FramePhaseSet frame_phases = opensli::measure_frame_phases(source);
+            std::cout << opensli::format_frame_phases(frame_phases);
             const opensli::OverlapReport overlap = opensli::measure_concurrent_copies(source);
             std::cout << opensli::format_overlap(overlap);
             const opensli::ClockReport clock = opensli::measure_clock(source);
@@ -120,7 +122,8 @@ int main(int argc, char** argv) {
                 opensli::keep_adapter_busy(source_id, run, ready);
             });
             std::cout << opensli::format_link_phases(phases);
-            if (!ladder.error.empty() || !transfer_phases.error.empty() || !phases.error.empty() || !overlap.error.empty() || !clock.error.empty()) return 1;
+            if (!ladder.error.empty() || !transfer_phases.error.empty() || !frame_phases.error.empty() || !phases.error.empty() ||
+                !overlap.error.empty() || !clock.error.empty()) return 1;
         }
         if (transport) {
             const opensli::TransportReport report = opensli::measure_transports(depth ? depth : 2);

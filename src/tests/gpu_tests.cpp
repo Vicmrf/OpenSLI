@@ -1,6 +1,7 @@
 #include "../dx12/probe.hpp"
 #include "../transport/probe.hpp"
 #include "../transport/stock_nvidia.hpp"
+#include "../transport/commission.hpp"
 #include "../vk/paths.hpp"
 #include "../vk/present.hpp"
 #include <atomic>
@@ -138,6 +139,12 @@ int main() {
                 cycles.native_late > cycles.predicted_fallback + cycles.fallback_after_post) {
                 ++failures;
             }
+            const opensli::BudgetTrace& trace = scene.budget_trace;
+            const int explained = trace.rejected_estimate + trace.rejected_capacity + trace.rejected_other;
+            if (explained != cycles.predicted_fallback || trace.content_reject + trace.present_guard != cycles.fallback_after_post ||
+                trace.samples < 20 || !(trace.estimate_ms > 0 && trace.estimate_ms < 1e6)) {
+                ++failures;
+            }
         };
         check_moving(60, 16.6, 16.7);
         check_moving(120, 8.3, 8.4);
@@ -207,6 +214,11 @@ int main() {
                 (!phases.gpu_port.width.known || phases.gpu_port.width.evidence != opensli::Evidence::Detected ||
                  phases.gpu_port.width.value < 1 || phases.gpu_port.generation < 1)) ++failures;
             if (phases.parent_port.error.empty() && (!phases.parent_port.width.known || phases.parent_port.width.value < 1)) ++failures;
+            if (phases.ancestors_walked < 1 || phases.ancestor_ids.find("VEN_") == std::string::npos ||
+                phases.gpu_port.hardware_id.find("VEN_") == std::string::npos || phases.parent_port.hardware_id.empty()) ++failures;
+            int hardware_slashes = 0;
+            for (char ch : phases.gpu_port.hardware_id) if (ch == '\\') ++hardware_slashes;
+            if (hardware_slashes != 1) ++failures;
             if (phases.upstream_port.role != "upstream") ++failures;
             if (phases.upstream_port.error.empty() &&
                 (phases.upstream_hops < 1 || !phases.upstream_port.width.known || phases.upstream_port.width.value < 1 ||
@@ -218,9 +230,13 @@ int main() {
             const opensli::PhaseReport transfer_phases = opensli::measure_transfer_phases(selected);
             std::cout << opensli::format_phases(transfer_phases);
             if (!overlap.error.empty() || !overlap.integrity || overlap.peer || !overlap.same_adapter ||
-                overlap.evidence != opensli::Evidence::HardwareTested || overlap.overlap_percent < 0 ||
-                overlap.serial_overlap_percent < 0 || !(overlap.serial_wall_ms > 0) ||
-                !(overlap.forward_end_ns > overlap.forward_begin_ns) || !(overlap.reverse_end_ns > overlap.reverse_begin_ns)) ++failures;
+                overlap.evidence != opensli::Evidence::HardwareTested || overlap.trials < 8 ||
+                overlap.overlap_percent < 0 || overlap.source_overlap_percent < 0 || overlap.dest_overlap_p95 < 0 ||
+                overlap.source_overlap_p95 < 0 || overlap.serial_overlap_percent < 0 || overlap.uncertainty_ns < 0 ||
+                !(overlap.serial_wall_ms > 0) || !(overlap.forward_end_ns > overlap.forward_begin_ns) ||
+                !(overlap.reverse_end_ns > overlap.reverse_begin_ns) ||
+                !(overlap.source_forward_end_ns > overlap.source_forward_begin_ns) ||
+                !(overlap.source_reverse_end_ns > overlap.source_reverse_begin_ns)) ++failures;
             if (!clock.error.empty() || !(clock.period_ns > 0)) ++failures;
             if (clock.supported && (clock.device_delta_ns < 0 || clock.host_delta_ns < 0)) ++failures;
             if (!clock.supported && clock.note.empty()) ++failures;
@@ -233,6 +249,30 @@ int main() {
                 !ordered(transfer_phases.upload_p50, transfer_phases.upload_p95, transfer_phases.upload_p99) ||
                 !ordered(transfer_phases.transfer_p50, transfer_phases.transfer_p95, transfer_phases.transfer_p99) ||
                 !ordered(transfer_phases.validation_p50, transfer_phases.validation_p95, transfer_phases.validation_p99)) ++failures;
+            const opensli::FramePhaseSet frame_phases = opensli::measure_frame_phases(selected);
+            std::cout << opensli::format_frame_phases(frame_phases);
+            const uint64_t frame_bytes[] = {3686400ull, 8294400ull, 14745600ull, 33177600ull};
+            const char* frame_labels[] = {"720p", "1080p", "1440p", "4k"};
+            if (!frame_phases.error.empty() || frame_phases.frames.size() != 4) ++failures;
+            for (size_t row = 0; row < frame_phases.frames.size() && row < 4; ++row) {
+                const opensli::PhaseReport& phase = frame_phases.frames[row];
+                if (phase.label != frame_labels[row] || phase.bytes != frame_bytes[row] || phase.samples < 100 || !phase.parts_sum ||
+                    phase.pci != selected.pci || !phase.same_adapter || phase.evidence != opensli::Evidence::HardwareTested ||
+                    !ordered(phase.readback_p50, phase.readback_p95, phase.readback_p99) ||
+                    !ordered(phase.copy_p50, phase.copy_p95, phase.copy_p99) ||
+                    !ordered(phase.upload_p50, phase.upload_p95, phase.upload_p99) ||
+                    !ordered(phase.transfer_p50, phase.transfer_p95, phase.transfer_p99) ||
+                    !ordered(phase.validation_p50, phase.validation_p95, phase.validation_p99)) ++failures;
+            }
+            std::vector<opensli::CommissionAdapter> commission_rows;
+            for (const auto& adapter : listed) commission_rows.push_back({adapter.name, adapter.pci, adapter.uuid, adapter.vendor});
+            const opensli::CommissionDecision decision = opensli::commission_pair(commission_rows);
+            std::cout << "commission ready " << (decision.ready ? "yes" : "no")
+                      << " pending " << (decision.pending ? "yes" : "no")
+                      << " distinct " << (decision.distinct ? "yes" : "no")
+                      << " " << decision.reason << "\n";
+            if (decision.reason.empty() || (listed.size() < 2 && (!decision.pending || decision.ready))) ++failures;
+            if (decision.ready && decision.reason.find("unverified") == std::string::npos) ++failures;
             const opensli::LadderReport ladder = opensli::measure_staged_ladder(selected, selected);
             std::cout << opensli::format_ladder(ladder);
             if (!ladder.error.empty() || !ladder.same_adapter || ladder.source_index != selected.index ||

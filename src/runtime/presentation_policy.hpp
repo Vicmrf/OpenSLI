@@ -96,6 +96,8 @@ public:
 
     int epoch() const { return epoch_; }
     int pending() const { return static_cast<int>(pending_.size()); }
+    int capacity() const { return capacity_; }
+    int sample_count() const { return static_cast<int>(samples_.size()); }
 
 private:
     static void push_capped(std::vector<double>& samples, double value) {

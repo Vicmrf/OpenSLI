@@ -101,12 +101,25 @@ struct OverlapReport {
     double reverse_end_ns = 0;
     double overlap_percent = -1;
     double serial_overlap_percent = -1;
+    double source_overlap_percent = -1;
+    double source_overlap_p95 = -1;
+    double dest_overlap_p95 = -1;
+    double source_forward_begin_ns = 0;
+    double source_forward_end_ns = 0;
+    double source_reverse_begin_ns = 0;
+    double source_reverse_end_ns = 0;
+    double uncertainty_ns = 0;
+    int trials = 0;
+    int source_above_uncertainty = 0;
+    int dest_above_uncertainty = 0;
     Evidence evidence = Evidence::Unknown;
 };
 
 struct PhaseReport {
     std::string error;
     std::string pci;
+    std::string label;
+    uint64_t bytes = 0;
     bool same_adapter = false;
     bool parts_sum = false;
     int samples = 0;
@@ -133,8 +146,19 @@ struct ClockReport {
 OverlapReport measure_concurrent_copies(const ListedAdapter& adapter);
 std::string format_overlap(const OverlapReport& report);
 // One hundred staged samples with separate phase percentiles. Pattern fill is excluded.
-PhaseReport measure_transfer_phases(const ListedAdapter& adapter);
+PhaseReport measure_transfer_phases(const ListedAdapter& adapter, uint32_t width = 256, uint32_t height = 256,
+                                    uint64_t bytes = 65536, const char* label = "65536");
 std::string format_phases(const PhaseReport& report);
+
+struct FramePhaseSet {
+    std::string error;
+    std::vector<PhaseReport> frames;
+};
+
+// 720p, 1080p, 1440p, and 4K RGBA8 byte counts. Each row is its own 100-sample study.
+// The 4K row is a byte count, not an HDR mode.
+FramePhaseSet measure_frame_phases(const ListedAdapter& adapter);
+std::string format_frame_phases(const FramePhaseSet& set);
 // Back-to-back calibrated device and host timestamps, when the device advertises them.
 ClockReport measure_clock(const ListedAdapter& adapter);
 std::string format_clock(const ClockReport& report);
@@ -175,8 +199,23 @@ using PresentImage = std::function<double(const std::vector<uint32_t>&, const Ad
 MatchedPresent measure_matched_present(const std::vector<uint32_t>& source, uint32_t width, uint32_t height, int frames, int hz = 120);
 std::string format_matched_present(const MatchedPresent& report);
 
+struct BudgetTrace {
+    double estimate_ms = 0;
+    double final_estimate_ms = 0;
+    double transfer_p95_ms = 0;
+    double process_p95_ms = 0;
+    double present_p95_ms = 0;
+    int samples = 0;
+    int rejected_estimate = 0;
+    int rejected_capacity = 0;
+    int rejected_other = 0;
+    int content_reject = 0;
+    int present_guard = 0;
+};
+
 struct MovingScene {
     MatchedPresent cycles;
+    BudgetTrace budget_trace;
     int hz = 0;
     int identity_native = 0;
     int identity_post_source = 0;
