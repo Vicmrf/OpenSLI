@@ -2,6 +2,7 @@
 #include "present.hpp"
 #include "../runtime/scene.hpp"
 #include "../transport/bandwidth.hpp"
+#include "../transport/commission.hpp"
 #include "../transport/dirty.hpp"
 #include "../transport/identity.hpp"
 #include "../transport/link.hpp"
@@ -86,6 +87,7 @@ struct LadderReport {
 // This is not a peer or USB4 measurement.
 LadderReport measure_staged_ladder(const ListedAdapter& source, const ListedAdapter& destination);
 std::string format_ladder(const LadderReport& report);
+CommissionMode collect_commission_mode(const std::vector<ListedAdapter>& listed);
 
 struct OverlapReport {
     std::string error;

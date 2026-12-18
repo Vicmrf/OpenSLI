@@ -21,6 +21,7 @@
 #include "../transport/bandwidth.hpp"
 #include "../transport/dirty.hpp"
 #include "../transport/commission.hpp"
+#include "../runtime/async_probe.hpp"
 #include "../runtime/compact.hpp"
 #include "../service/process.hpp"
 #ifdef _WIN32
@@ -409,6 +410,18 @@ void test_service_and_passes() {
     expect(admitted_frames == 273 && probe_samples == 20 && recover.recovery_replaced() && recover.estimate() == 5 &&
                recover.path_p95(0) == 2 && recover.path_p95(2) == 1,
            "300 frames recover without putting probes on the present path");
+    Scheduler parked(2, 1.0);
+    for (int i = 0; i < 20; ++i) parked.observe(2, 40, 1);
+    for (int i = 0; i < 8; ++i) expect(!parked.admit(Frame{i + 1, 10, 0}, 0), "open the probe before any measurement");
+    AsyncProbes parked_probes;
+    parked_probes.request(parked);
+    expect(parked_probes.queued() == 1 && parked.recovery_probes() == 0 && parked.estimate() == 44, "a request does not measure");
+    expect(parked_probes.collect(parked, 1) && parked.recovery_probes() == 1 && parked_probes.queued() == 0,
+           "the measurement runs when the probe is collected");
+    const RecoveryRun faster = simulate_recovering_workload(300, 10);
+    expect(faster.estimate_before == 44 && faster.probes == 20 && faster.admitted == 273 && faster.rejected == 27 &&
+               faster.estimate_after == 5 && faster.transfer_p95 == 2 && faster.present_p95 == 1 && faster.recovered,
+           "a workload that becomes faster is admitted after asynchronous probes");
 
     Scheduler clock(2, 0);
     for (int i = 0; i < 20; ++i) clock.observe(1, 0, 0);
@@ -564,8 +577,45 @@ void test_service_and_passes() {
     expect(capped.pending_admissions() == ServiceQueue::kCapacity, "admissions stay within the queue capacity");
     expect(capped.push(Task{JobClass::Inference, 1, 1, 80}) == AdmitCode::Ok, "queue one more task");
     Task extra;
-    expect(capped.next(extra) == AdmitCode::Full && capped.pending_admissions() == ServiceQueue::kCapacity,
-           "admission storage does not grow without a bound");
+    expect(capped.next(extra) == AdmitCode::Full && capped.pending_admissions() == ServiceQueue::kCapacity && extra.id == 0,
+           "a full admission list leaves the queued task in place");
+    int ninth_calls = 0;
+    const ServiceJob freed_slot = capped.execute(Task{JobClass::Inference, 1, 1, 0}, 1, nullptr, [&](int) { ++ninth_calls; });
+    expect(freed_slot.completed && ninth_calls == 1, "one admission finishes and frees a slot");
+    Task ninth;
+    expect(capped.next(ninth) == AdmitCode::Ok && ninth.id == 80 && capped.pending_admissions() == ServiceQueue::kCapacity,
+           "the ninth task is still queued");
+    const ServiceJob ninth_job = capped.execute(ninth, 1, nullptr, [&](int) { ++ninth_calls; });
+    expect(ninth_job.completed && ninth_calls == 2, "the ninth task runs after capacity is available");
+    ServiceQueue room(Budget{100, 1000});
+    room.set_model_capacity(100);
+    expect(room.push(Task{JobClass::Inference, 1, 80, 1}) == AdmitCode::Ok, "queue the reserved job");
+    expect(room.push(Task{JobClass::Inference, 1, 80, 2}) == AdmitCode::Ok, "queue the job waiting on that reservation");
+    Task reserved;
+    expect(room.next(reserved) == AdmitCode::Ok && room.resident_bytes() == 80, "the first job reserves model bytes");
+    std::atomic<bool> stop_reserved{true};
+    int reserved_calls = 0;
+    const ServiceJob unused = room.execute(reserved, 2, &stop_reserved, [&](int) { ++reserved_calls; });
+    expect(unused.cancelled && !unused.admitted && reserved_calls == 0 && room.resident_bytes() == 0,
+           "cancellation before execution releases the reservation");
+    Task resumed;
+    expect(room.next(resumed) == AdmitCode::Ok && resumed.id == 2 && room.resident_bytes() == 80,
+           "the next job can use the released capacity");
+    ServiceQueue stage(Budget{100, 1000});
+    stage.set_model_capacity(50);
+    expect(stage.push(Task{JobClass::Inference, 1, 40, 3}) == AdmitCode::Ok, "queue the preempted reservation");
+    expect(stage.push(Task{JobClass::Inference, 1, 40, 4}) == AdmitCode::Ok, "queue the job behind it");
+    Task blocked_job;
+    expect(stage.next(blocked_job) == AdmitCode::Ok, "reserve the preempted job");
+    expect(stage.push(Task{JobClass::Presentation, 1, 1, 5}) == AdmitCode::Ok, "presentation arrives before execution");
+    int stage_calls = 0;
+    const ServiceJob yielded = stage.execute(blocked_job, 1, nullptr, [&](int) { ++stage_calls; });
+    expect(yielded.preempted && stage_calls == 0 && stage.resident_bytes() == 0, "preemption before execution releases the reservation");
+    Task shown;
+    expect(stage.next(shown) == AdmitCode::Ok && shown.id == 5, "presentation still runs");
+    Task after_preempt;
+    expect(stage.next(after_preempt) == AdmitCode::Ok && after_preempt.id == 4 && stage.resident_bytes() == 40,
+           "a later job consumes the released reservation");
     int unadmitted_calls = 0;
     const ServiceJob skipped_job = drained.execute(Task{JobClass::Inference, 1, 1, 92}, 1, nullptr, [&](int) { ++unadmitted_calls; });
     expect(!skipped_job.admitted && !skipped_job.completed && unadmitted_calls == 0, "execution requires admission");
@@ -1678,6 +1728,31 @@ void test_identity_and_percentiles() {
     evidence.gpu_on_dock = false;
     expect(!commission_physical({only, secondary}, evidence).physical_ready, "a dock without the GPU stays closed");
     expect(!commission_physical({only}).physical_ready && commission_physical({only}).pair.pending, "one live adapter stays pending");
+    MeasuredPair invented;
+    invented.attempted = true;
+    invented.integrity = true;
+    invented.hardware_tested = true;
+    invented.same_adapter = false;
+    invented.source_index = 0;
+    invented.destination_index = 1;
+    invented.source_pci = "0000:01:00.0";
+    invented.destination_pci = "0000:65:00.0";
+    invented.median_ms = 1;
+    const CommissionMode one = commission_measured({only}, invented);
+    expect(one.single_gpu && !one.dual_verified && !one.measurement_ran, "one adapter does not become a dual result");
+    const CommissionMode waiting = commission_measured({only, secondary});
+    expect(!waiting.single_gpu && !waiting.dual_verified && !waiting.measurement_ran, "two records without a copy stay unverified");
+    MeasuredPair staged = invented;
+    staged.source_pci = secondary.pci;
+    staged.destination_pci = only.pci;
+    const CommissionMode verified = commission_measured({secondary, only}, staged);
+    expect(verified.dual_verified && verified.measurement_ran && !verified.link.peer && verified.detail.find("Peer DMA stays closed") != std::string::npos,
+           "a measured staged copy can verify two adapters");
+    staged.same_adapter = true;
+    expect(!commission_measured({only, secondary}, staged).dual_verified, "a same-adapter copy is not a dual result");
+    staged.same_adapter = false;
+    staged.peer = true;
+    expect(!commission_measured({only, secondary}, staged).dual_verified, "peer DMA is not accepted from this mode");
 }
 
 int main() {

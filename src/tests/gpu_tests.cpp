@@ -144,7 +144,7 @@ int main() {
             const int explained = trace.rejected_estimate + trace.rejected_capacity + trace.rejected_other;
             if (explained != cycles.predicted_fallback || trace.content_reject + trace.present_guard != cycles.fallback_after_post ||
                 trace.samples < 20 || !(trace.estimate_ms > 0 && trace.estimate_ms < 1e6) ||
-                trace.recovery_probes != 0) {
+                trace.recovery_probes < 0 || trace.recovery_probes > 20) {
                 ++failures;
             }
         };
@@ -311,6 +311,13 @@ int main() {
             std::cout << "commission_suite physical_ready " << (suite.physical_ready ? "yes" : "no")
                       << " checks " << suite.checks.size() << "\n";
             if (suite.physical_ready || suite.checks.empty() || (listed.size() < 2 && !suite.pair.pending)) ++failures;
+            const opensli::CommissionMode mode = opensli::collect_commission_mode(listed);
+            std::cout << "commission_mode single_gpu " << (mode.single_gpu ? "yes" : "no")
+                      << " measurement_ran " << (mode.measurement_ran ? "yes" : "no")
+                      << " dual_verified " << (mode.dual_verified ? "yes" : "no")
+                      << " " << mode.detail << "\n";
+            if (mode.dual_verified && (mode.single_gpu || mode.link.peer || mode.link.same_adapter)) ++failures;
+            if (listed.size() < 2 && (!mode.single_gpu || mode.measurement_ran || mode.dual_verified)) ++failures;
             const opensli::LadderReport ladder = opensli::measure_staged_ladder(selected, selected);
             std::cout << opensli::format_ladder(ladder);
             if (!ladder.error.empty() || !ladder.same_adapter || ladder.source_index != selected.index ||

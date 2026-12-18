@@ -150,4 +150,64 @@ inline CommissionSuite commission_physical(const std::vector<CommissionAdapter>&
     return suite;
 }
 
+// A staged-copy result supplied by a measurement. Flags alone are not a result.
+struct MeasuredPair {
+    bool attempted = false;
+    bool integrity = false;
+    bool same_adapter = true;
+    bool hardware_tested = false;
+    bool peer = false;
+    int source_index = -1;
+    int destination_index = -1;
+    std::string source_pci;
+    std::string destination_pci;
+    double median_ms = 0;
+};
+
+struct CommissionMode {
+    CommissionDecision pair;
+    MeasuredPair link;
+    bool single_gpu = true;
+    bool measurement_ran = false;
+    bool dual_verified = false;
+    std::string detail;
+};
+
+// One adapter never becomes a dual result, even if a link record is attached.
+// Two adapters are verified only when a staged copy between them was measured.
+inline CommissionMode commission_measured(const std::vector<CommissionAdapter>& adapters, const MeasuredPair& link = {}) {
+    CommissionMode mode;
+    mode.pair = commission_pair(adapters);
+    mode.link = link;
+    int nvidia = 0;
+    std::string primary_pci;
+    std::string secondary_pci;
+    for (const auto& adapter : normalized_adapters(adapters)) {
+        if (adapter.vendor != 0x10DEu || adapter.pci.empty() || !uuid_identity_ok(adapter.uuid)) continue;
+        ++nvidia;
+        if (primary_pci.empty() && adapter.name.find("5090") != std::string::npos) primary_pci = adapter.pci;
+        else if (secondary_pci.empty() && adapter.name.find("5080") != std::string::npos) secondary_pci = adapter.pci;
+    }
+    mode.single_gpu = nvidia < 2 || !mode.pair.ready || !mode.pair.distinct;
+    if (mode.single_gpu) {
+        mode.measurement_ran = false;
+        mode.dual_verified = false;
+        mode.detail = "One adapter is present. Dual-adapter measurement was not run.";
+        return mode;
+    }
+    const std::string source = canonical_pci(link.source_pci);
+    const std::string destination = canonical_pci(link.destination_pci);
+    const bool endpoints = !source.empty() && !destination.empty() && source != destination &&
+                           ((source == primary_pci && destination == secondary_pci) ||
+                            (source == secondary_pci && destination == primary_pci));
+    const bool measured = link.attempted && link.integrity && link.hardware_tested && !link.same_adapter && !link.peer &&
+                          link.source_index >= 0 && link.destination_index >= 0 && link.source_index != link.destination_index &&
+                          link.median_ms > 0 && endpoints;
+    mode.measurement_ran = link.attempted;
+    mode.dual_verified = measured;
+    mode.detail = measured ? "Staged copies between the 5090 and 5080 passed. Peer DMA stays closed. This is not a USB4 or OCuLink attribution."
+                           : "Two adapters are recorded. A verified staged copy between them is not in this result.";
+    return mode;
+}
+
 }  // namespace opensli

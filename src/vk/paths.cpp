@@ -1,4 +1,6 @@
 #include "paths.hpp"
+#include "../runtime/async_probe.hpp"
+#include "../transport/commission.hpp"
 #include "../transport/copies.hpp"
 #include "../transport/probe.hpp"
 #include "../transport/summary.hpp"
@@ -1124,6 +1126,7 @@ MovingScene measure_moving_scene(uint32_t width, uint32_t height, int frames, in
     scene.budget_trace.process_p95_ms = scheduler.path_p95(1);
     scene.budget_trace.present_p95_ms = scheduler.path_p95(2);
     scene.budget_trace.samples = scheduler.sample_count();
+    AsyncProbes recovery;
     for (int i = 0; i < frames; ++i) {
         const auto image = frame_at(i);
         const auto start = Clock::now();
@@ -1134,8 +1137,9 @@ MovingScene measure_moving_scene(uint32_t width, uint32_t height, int frames, in
         const bool admitted = scheduler.admit(ticket, 0);
         if (!admitted) {
             if (capacity_blocks) ++scene.budget_trace.rejected_capacity;
-            else             if (estimate_blocks) ++scene.budget_trace.rejected_estimate;
+            else if (estimate_blocks) ++scene.budget_trace.rejected_estimate;
             else ++scene.budget_trace.rejected_other;
+            if (estimate_blocks) recovery.request(scheduler);
         }
         Pixels posted;
         if (admitted) posted = sharpen(image, i);
@@ -1171,6 +1175,8 @@ MovingScene measure_moving_scene(uint32_t width, uint32_t height, int frames, in
             else ++scene.cycles.predicted_fallback;
             if (elapsed > budget) ++scene.cycles.native_late;
         }
+        const double trained_process = scheduler.path_p95(1);
+        if (std::isfinite(trained_process) && recovery.collect(scheduler, trained_process)) ++scene.budget_trace.recovery_probes;
     }
     scene.budget_trace.final_estimate_ms = scheduler.estimate();
     scene.budget_trace.recovery_replaced = scheduler.recovery_replaced();
@@ -1214,6 +1220,42 @@ MovingScene measure_moving_scene(uint32_t width, uint32_t height, int frames, in
                           "Totals include upload and the presentation fence. Primary also includes sharpen and readback. "
                           "refresh_hz " + std::to_string(hz) + ". No scanout or photon timing.";
     return scene;
+}
+
+CommissionMode collect_commission_mode(const std::vector<ListedAdapter>& listed) {
+    std::vector<CommissionAdapter> rows;
+    rows.reserve(listed.size());
+    const ListedAdapter* primary = nullptr;
+    const ListedAdapter* secondary = nullptr;
+    int nvidia = 0;
+    for (const auto& adapter : listed) {
+        rows.push_back(CommissionAdapter{adapter.name, adapter.pci, adapter.uuid, adapter.vendor});
+        if (adapter.vendor != 0x10DEu || canonical_pci(adapter.pci).empty() || !uuid_identity_ok(adapter.uuid)) continue;
+        ++nvidia;
+        if (!primary && adapter.name.find("5090") != std::string::npos) primary = &adapter;
+        else if (!secondary && adapter.name.find("5080") != std::string::npos) secondary = &adapter;
+    }
+    MeasuredPair link;
+    if (nvidia >= 2 && primary && secondary && canonical_pci(primary->pci) != canonical_pci(secondary->pci)) {
+        const LadderReport ladder = measure_staged_ladder(*primary, *secondary);
+        link.attempted = true;
+        link.same_adapter = ladder.same_adapter;
+        link.source_index = ladder.source_index;
+        link.destination_index = ladder.destination_index;
+        link.source_pci = ladder.source_pci;
+        link.destination_pci = ladder.destination_pci;
+        link.peer = false;
+        bool integrity = ladder.error.empty() && !ladder.rows.empty();
+        double median = 0;
+        for (const auto& row : ladder.rows) {
+            if (!row.integrity || !row.has_time || row.peer || row.evidence != Evidence::HardwareTested) integrity = false;
+            if (row.median_ms > median) median = row.median_ms;
+        }
+        link.integrity = integrity;
+        link.hardware_tested = integrity && !ladder.same_adapter;
+        link.median_ms = median;
+    }
+    return commission_measured(rows, link);
 }
 
 }  // namespace opensli

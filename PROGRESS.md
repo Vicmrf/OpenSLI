@@ -6,6 +6,18 @@ Branch: `develop/presentation-runtime`. Do not merge to `main` or tag v1.0 from 
 
 Follow [the roadmap](ROADMAP.md). Stock NVIDIA stays the default backend. The link runs below are one RTX 5090. They are not a second-GPU, peer, or USB4 result. Loopback workers seal with AES-GCM. The nonce file is locked across writers, and the replay high-water mark is stored before a request is accepted. Non-loopback stays disabled. Helper post, a second display, and peer DMA still require physical validation.
 
+## Asynchronous probes, surviving admissions, and measured commissioning
+
+Date: 17 December 2026, GPU log `results/gpu-checks-2026-12-17-async.txt`. One RTX 5090 at `0000:01:00.0`. No firmware, driver, BIOS, or security setting was changed. The tables in the sections below stay as recorded.
+
+A recovery request only queues a sample. The measurement is collected after the presentation timestamp is already recorded, using the processing p95 the scene already trained. It does not sharpen or present again. On this run both deadline budgets admitted every frame, so the probe window never opened and `recovery_probes` stayed 0. The 60 Hz estimate was 3.176 ms and the final estimate was 3.3626 ms. The 120 Hz estimate was 2.8673 ms and the final estimate was 2.9723 ms. This is a new sample. It does not replace the 22:21 estimates.
+
+A simulated workload trained on 40 ms of processing, then ran 300 frames at 1 ms of processing against a 10 ms deadline. Queueing a probe left the estimate at 44 ms. Collecting the probes replaced only the processing window. The run admitted 273 frames, recorded 20 probes, and the estimate became 5 ms. Transfer p95 stayed 2 ms and present p95 stayed 1 ms. That run is a CPU simulation, not the GPU scene above.
+
+Admission checks the eight-slot cap before it removes the queued task. The ninth task stayed queued and ran after one admitted task finished. Cancelling or preempting an admitted task before its callback releases the unused model-byte reservation, and the next job of the same size was admitted.
+
+`commission_measured` is separate from the caller-flag physical checklist. One adapter stays single-GPU even when a fabricated link record is attached, and the dual measurement is not run. Two distinct 5090 and 5080 records stay unverified until a staged copy between those PCI addresses is supplied. A same-adapter copy and a peer copy do not verify the pair. On this machine the collector printed `single_gpu yes`, `measurement_ran no`, and `dual_verified no`. The existing same-adapter ladder still ran and is not that mode. The 5080, the AOOSTAR AG03, peer DMA, USB4, and OCuLink remain unmeasured.
+
 ## Recovery off the present path, NV12, and dirty tiles
 
 Date: 17 December 2026, GPU log `results/gpu-checks-2026-12-17-dirty.txt` at about 22:21. One RTX 5090 at `0000:01:00.0`. No firmware, driver, BIOS, or security setting was changed. The tables in the sections below stay as recorded.

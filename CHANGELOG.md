@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Queue a recovery probe without measuring it, and collect the processing sample only after the presentation timestamp is recorded. A simulated 300-frame workload that becomes faster after training is admitted once those probes replace the processing window.
+- Check the eight-slot admission cap before removing a queued task, so the ninth task remains and runs when a slot frees. Release an unused model reservation when an admitted task is cancelled or preempted before its callback.
+- Add a measured commissioning mode that stays single-GPU on one adapter and verifies two adapters only from a staged copy between them. The physical checklist and the same-adapter ladder stay separate.
 - Keep deadline probes off the native present path, preserve measured transfer and present costs, and let a paused probe window finish its 20 samples. Correct NV12 to one BT.601 full-range matrix and report PSNR.
 - Detect changed tiles, merge adjacent rectangles, and fall back to a full frame on resize, a camera cut, a dropped frame, or a payload that is not cheaper. Reject stale engine ids and changed deadlines after the 32-entry history. Bind each service admission to the cost captured at admission.
 - Compare PCI addresses and UUIDs after canonicalization. The 5090 plus 5080 commissioning suite stays closed until the AOOSTAR AG03 and a verified route are actually read. The 20:45 half-resolution total was 2.7989 ms, slower than RGBA8 at 2.70295 ms.

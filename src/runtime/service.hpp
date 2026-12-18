@@ -93,23 +93,24 @@ public:
     AdmitCode next(Task& out) {
         if (cancelled_) return AdmitCode::Cancelled;
         if (!present_.empty()) {
-            out = present_.front();
+            const Task task = present_.front();
             present_.pop_front();
+            out = task;
             return AdmitCode::Ok;
         }
         if (infer_.empty()) return AdmitCode::Yield;
-        const Task& task = infer_.front();
+        if (static_cast<int>(admitted_.size()) >= kCapacity) return AdmitCode::Full;
+        const Task task = infer_.front();
         const bool time_over = used_ms_ + task.estimate_ms > budget_.frame_ms;
         const bool frame_over = used_bytes_ > budget_.bytes || task.bytes > budget_.bytes - used_bytes_;
         const bool model_over = resident_ > model_bytes_ || task.bytes > model_bytes_ - resident_;
         if (time_over || frame_over || model_over) return AdmitCode::OverBudget;
-        out = task;
         infer_.pop_front();
-        if (static_cast<int>(admitted_.size()) >= kCapacity) return AdmitCode::Full;
         used_ms_ += task.estimate_ms;
         used_bytes_ += task.bytes;
         resident_ += task.bytes;
-        admitted_.push_back(Admission{out.id, out.estimate_ms, out.bytes, out.kind});
+        admitted_.push_back(Admission{task.id, task.estimate_ms, task.bytes, task.kind});
+        out = task;
         return AdmitCode::Ok;
     }
 
@@ -127,10 +128,12 @@ public:
             return job;
         }
         if (cancel_now) {
+            release_reservation(task);
             job.cancelled = true;
             return job;
         }
         if (!present_.empty()) {
+            release_reservation(task);
             job.preempted = true;
             return job;
         }
@@ -168,8 +171,20 @@ private:
         JobClass kind = JobClass::Inference;
     };
 
+    void release_reservation(const Task& task) {
+        release_resident(task.bytes);
+        used_bytes_ = task.bytes >= used_bytes_ ? 0 : used_bytes_ - task.bytes;
+        if (task.estimate_ms >= used_ms_) used_ms_ = 0;
+        else used_ms_ -= task.estimate_ms;
+    }
+
     void release_admissions() {
-        for (const auto& item : admitted_) release_resident(item.bytes);
+        for (const auto& item : admitted_) {
+            release_resident(item.bytes);
+            used_bytes_ = item.bytes >= used_bytes_ ? 0 : used_bytes_ - item.bytes;
+            if (item.estimate_ms >= used_ms_) used_ms_ = 0;
+            else used_ms_ -= item.estimate_ms;
+        }
         admitted_.clear();
     }
 
